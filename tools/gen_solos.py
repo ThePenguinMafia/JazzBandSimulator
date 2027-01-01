@@ -222,10 +222,15 @@ class Voice:
         self.low = low
         self.busy = busy
         self.cur = None
+        self.rep = 0
         self.dir = rng.choice((-1, 1))
 
     def _set(self, lane):
         lane = clamp_lane(lane)
+        if self.cur is not None and lane == self.cur:
+            self.rep += 1
+        else:
+            self.rep = 1
         if self.cur is not None and lane != self.cur:
             self.dir = 1 if lane > self.cur else -1
         self.cur = lane
@@ -245,7 +250,14 @@ class Voice:
             inner = [t for t in tones if t not in (1, 8)]
             if inner:
                 pool = inner
-        lane = min(pool, key=lambda t: (abs(t - target), rng.random()))
+        cands = sorted(pool, key=lambda t: (abs(t - target), rng.random()))
+        lane = cands[0]
+        if lane == self.cur and self.rep >= 1:
+            alt = [t for t in cands if t != self.cur]
+            if not alt:
+                alt = [t for t in tones if t != self.cur]
+            if alt and (self.rep >= 2 or rng.random() < (0.35 if self.low else 0.85)):
+                lane = alt[0]
         return self._set(lane)
 
     def free(self, seg, strong=False, target=None, leap=False, repeat=None):
@@ -254,8 +266,8 @@ class Voice:
             return self.anchor(seg, target)
         tones = set(chord_tones(seg))
         rep = (0.06 if self.low else 0.08) if repeat is None else repeat
-        if rng.random() < rep:
-            return self.cur
+        if rng.random() < rep and self.rep < 2:
+            return self._set(self.cur)
         if leap or rng.random() < (0.14 if not self.low else 0.10):
             step = rng.choice((3, 3, 4, 4, 5, 6))
         else:
@@ -277,6 +289,8 @@ class Voice:
                 cand = alt
         if target is not None and abs(cand - target) > 3.5 and rng.random() < 0.45:
             cand, d = _moved(self.cur, 1 if target > self.cur else -1, 1)
+        if cand == self.cur and self.rep >= 2:
+            cand, d = _moved(self.cur, d if d else self.dir, 1)
         return self._set(cand)
 
     def run_step(self, seg, mode="scale", direction=None, finish=False):
@@ -489,59 +503,139 @@ def add_run(notes, voice, ctx, t_start, t_limit, k, unit, mode, straight=True, f
     return last + unit
 
 
-def bridge_gaps(notes, voice, ctx, max_gap=3.75, is_bass=False):
-    """Keep rests musical: add loose long tones into dead air, never evenly."""
+def bridge_gaps(notes, voice, ctx, is_bass=False):
+    """Fill dead air with held connecting tones, keeping rests natural and short."""
     rng = voice.rng
-    if not notes:
+    spb = 60.0 / max(1.0, ctx.get("local_bpm", 120.0))
+    max_sil_sec = 0.50 if is_bass else 0.62
+    max_sil = max(0.5, min(2.4, max_sil_sec / max(0.05, spb)))
+    end = ctx["end"]
+    out = [list(x[:3]) for x in notes]
+    if not out:
         s = seg_at_time(ctx, 0.0)
         if s is not None:
             lane = voice.anchor(s, target=1.0 if is_bass else None, color=0.2)
-            return [[0.0, lane, min(2.0, max(0.2, ctx["end"] - 0.1))]]
-        return notes
-    out = [list(x) for x in notes]
+            return [[0.0, lane, min(2.0, max(0.2, end - 0.1))]]
+        return out
     out.sort(key=lambda n: (n[0], n[1]))
 
     def add_anchor(t, dur):
-        if t < 0.0 or t >= ctx["end"] - 0.1:
+        if t < 0.0 or t >= end - 0.1 or dur < 0.08:
             return False
         s = seg_at_time(ctx, t)
         if s is None:
             return False
         if is_bass:
-            tgt = rng.choice((1.0, 1.0, 3.0, 5.0))
-            lane = voice.anchor(s, target=tgt, color=0.25)
+            lane = voice.anchor(s, target=rng.choice((1.0, 1.0, 3.0, 5.0, 8.0)), color=0.2)
         else:
-            tgt = rng.uniform(1.8, 7.4)
-            lane = voice.anchor(s, target=tgt, color=0.55)
-        out.append([t, lane, max(0.2, min(dur, ctx["end"] - t - 0.02))])
+            lane = voice.anchor(s, color=0.4)
+        if lane == voice.cur and voice.rep >= 3:
+            alt = [x for x in chord_tones(s) if x != lane]
+            if alt:
+                lane = voice._set(min(alt, key=lambda x: abs(x - lane)))
+        out.append([t, lane, max(0.08, min(dur, end - t - 0.02))])
         return True
 
     first = min(n[0] for n in out)
+    if first > max_sil + 0.1:
+        add_anchor(0.0, min(1.8, first - max_sil * 0.5))
     guard = 0
-    while first > max_gap and guard < 4:
-        t = max(0.0, rng.uniform(0.2, max(0.3, min(1.8, first - 0.8))))
-        add_anchor(t, rng.uniform(1.0, 2.2))
-        first = t
+    while guard < 180:
         guard += 1
-    for _ in range(8):
         out.sort(key=lambda n: (n[0], n[1]))
-        inserted = False
-        for i in range(len(out) - 1):
-            gap = out[i + 1][0] - out[i][0]
-            if gap > max_gap + 1e-6:
-                lo = out[i][0] + 0.85
-                hi = out[i + 1][0] - 0.85
-                if hi <= lo:
-                    hi = lo + 0.01
-                t = rng.uniform(lo, hi)
-                t = min(max(t, out[i][0] + 0.6), out[i + 1][0] - 0.6)
-                dur = rng.uniform(0.8, max(0.85, min(2.4, out[i + 1][0] - t - 0.25)))
-                if add_anchor(t, dur):
-                    inserted = True
-                    break
-        if not inserted:
+        merged = []
+        for n in out:
+            if merged and abs(n[0] - merged[-1][0]) < 1e-4:
+                merged[-1][1] = max(merged[-1][1], n[0] + n[2])
+            else:
+                merged.append([n[0], n[0] + n[2]])
+        worst = None
+        for i in range(len(merged) - 1):
+            sil = merged[i + 1][0] - merged[i][1]
+            if sil > max_sil + 1e-6 and (worst is None or sil > worst[0]):
+                worst = (sil, merged[i][1], merged[i + 1][0])
+        if worst is None:
+            break
+        _, a, b = worst
+        mid = (a + b) / 2.0
+        dur = max(0.18, min(2.2, (b - mid) - 0.06))
+        if not add_anchor(mid, dur):
             break
     out.sort(key=lambda n: (n[0], n[1]))
+    return out
+
+
+def decorate_octaves(notes, inst_id, rng):
+    """Use the octave-up key for run peaks and high climax notes (non-kit only)."""
+    out = [list(x[:3]) + [0] for x in notes]
+    if not out:
+        return out
+    out.sort(key=lambda n: (n[0], n[1]))
+    is_bass = inst_id in ("UprightBass", "ElectricBass")
+    groups = []
+    for i, n in enumerate(out):
+        t = round(n[0], 3)
+        if groups and abs(groups[-1][0] - t) < 1e-3:
+            groups[-1][1].append(i)
+            groups[-1][2] = max(groups[-1][2], n[2])
+        else:
+            groups.append([t, [i], n[2]])
+    total = len(out)
+    if total < 8 and is_bass:
+        return out
+    budget = max(1, int(round(total * (0.06 if is_bass else 0.11))))
+    if total < 8:
+        budget = 1
+    used = 0
+    marked = set()
+    runs = []
+    i = 0
+    while i < len(groups):
+        j = i
+        while j + 1 < len(groups) and 0.0 <= groups[j + 1][0] - groups[j][0] <= 0.68:
+            j += 1
+        if j - i + 1 >= 3:
+            runs.append((i, j))
+        i = j + 1
+    if runs:
+        want = 1 if len(runs) == 1 else rng.randint(1, max(1, min(len(runs), max(1, budget // 2))))
+        attempts = 0
+        while want > 0 and attempts < len(runs) * 2:
+            attempts += 1
+            a, b = runs[rng.randrange(len(runs))]
+            take = rng.randint(2, min(4, b - a + 1))
+            take = min(take, budget - used)
+            if take < 2:
+                break
+            idxs = list(range(b - take + 1, b + 1))
+            if any(g in marked for g in idxs):
+                continue
+            if rng.random() < (0.55 if is_bass else 0.85):
+                for g in idxs:
+                    for ni in groups[g][1]:
+                        out[ni][3] = 1
+                    marked.add(g)
+                    used += len(groups[g][1])
+                want -= 1
+    long_g = [g for g in range(len(groups)) if groups[g][2] >= 1.1 and g not in marked]
+    rng.shuffle(long_g)
+    for g in long_g:
+        if used + len(groups[g][1]) > budget:
+            break
+        if any(abs(g - mg) <= 1 for mg in marked):
+            continue
+        if rng.random() < (0.30 if is_bass else 0.5):
+            for ni in groups[g][1]:
+                out[ni][3] = 1
+            marked.add(g)
+            used += len(groups[g][1])
+    if used == 0 and budget >= 1:
+        cands = [g for g in range(len(groups)) if groups[g][2] >= 0.5]
+        if cands:
+            g = max(cands, key=lambda x: (len(groups[x][1]) == 1, groups[x][2], rng.random()))
+            if len(groups[g][1]) <= budget:
+                for ni in groups[g][1]:
+                    out[ni][3] = 1
     return out
 
 
@@ -570,13 +664,13 @@ def _line_phrase(notes, voice, ctx, t0, t1, ptype, dyad_chance=0.0):
         notes.append([tt, other, max(0.07, min(dur, ctx["end"] - tt - 0.01))])
 
     if ptype == "slow":
-        n = 2 if length < 6 else rng.choice((2, 2, 3, 3, 4))
-        lt = rng.choice((0.0, 0.0, 0.5, 1.0)) if length > 3 else 0.0
+        n = 2 if length < 5 else max(2, min(4, int(round(length / 2.8))))
+        lt = rng.choice((0.0, 0.0, 0.5)) if length > 3 else 0.0
         step = length / float(max(1, n))
         prev_end = -1.0
         for i in range(n):
             traw = t0 + lt
-            if traw >= limit - 0.25:
+            if traw >= limit - 0.22:
                 break
             t = sp(traw)
             if t >= limit - 0.08:
@@ -590,15 +684,15 @@ def _line_phrase(notes, voice, ctx, t0, t1, ptype, dyad_chance=0.0):
                         if ps is not None:
                             pl = voice.free(ps, leap=rng.random() < 0.25)
                             notes.append([pt, pl, max(0.07, min(0.3, (t - pt) * 0.7))])
-                lane = voice.anchor(s, color=0.45)
-                dur_target = (length - lt) / float(max(1, n - i)) * rng.uniform(0.9, 1.35)
-                dur = max(0.45, min(2.6, dur_target))
+                lane = voice.anchor(s, color=0.42)
+                span_left = max(0.4, step if i < n - 1 else max(0.6, t1 - traw))
+                dur = max(0.55, min(3.4, span_left * rng.uniform(0.80, 0.98)))
                 dur = min(dur, max(0.12, t1 - t - 0.04))
                 if dur > 0.1:
                     notes.append([t, lane, max(0.08, min(dur, ctx["end"] - t - 0.01))])
                     maybe_dyad(t, s, lane, dur)
                     prev_end = t + dur
-            lt += max(1.0, step * rng.uniform(0.72, 1.25))
+            lt += max(1.0, step * rng.uniform(0.88, 1.04))
         return
 
     if ptype == "med":
@@ -616,7 +710,7 @@ def _line_phrase(notes, voice, ctx, t0, t1, ptype, dyad_chance=0.0):
         ]
         cell = list(rng.choice(cells))
         span = 4.0
-        reps = 2 if length >= 7.0 else 1
+        reps = max(1, int(math.ceil((length - 0.15) / span)))
         started = False
         for rep in range(reps):
             base = rep * span
@@ -659,11 +753,13 @@ def _line_phrase(notes, voice, ctx, t0, t1, ptype, dyad_chance=0.0):
                 if nxt is None:
                     nxt = t0 + base + span
                     if rep == reps - 1:
-                        nxt = min(limit, max(nxt, t0 + base + off + 0.5))
+                        nxt = max(nxt, limit)
                 gap = max(0.15, nxt - traw)
                 dur = gap * rng.uniform(0.55, 0.82)
                 if gap >= 1.0 and rng.random() < 0.35:
                     dur = min(gap * 0.92, rng.uniform(0.8, 1.6))
+                if rep == reps - 1 and j == len(these) - 1:
+                    dur = max(dur, min(gap * 0.92, 2.4))
                 dur = min(dur, max(0.07, t1 - t - 0.03))
                 notes.append([t, lane, max(0.07, min(dur, ctx["end"] - t - 0.01))])
                 maybe_dyad(t, s, lane, dur)
@@ -689,40 +785,80 @@ def _line_phrase(notes, voice, ctx, t0, t1, ptype, dyad_chance=0.0):
         traw = t0 + start_off
         tstart = traw if straight else sp(traw)
         end_run = add_run(notes, voice, ctx, tstart, limit, k, unit, mode, straight=straight)
-        if length >= 7.2 and rng.random() < 0.45:
-            rest = rng.choice((0.5, 2.0 / 3.0, 1.0, 1.0 / 3.0))
-            k2 = rng.randint(3, 5)
-            unit2 = unit if rng.random() < 0.6 else (1.0 / 3.0 if unit == 0.25 else unit)
+        passes = 0
+        while limit - end_run > 0.85 and passes < 5:
+            passes += 1
+            rest = rng.choice((0.0, 0.25, 0.5, 0.5, 0.75, 1.0))
             sraw = end_run + rest
-            if sraw + k2 * unit2 < limit - 0.25:
-                st2 = straight or unit2 != 0.5
-                start2 = sraw if st2 else sp(sraw)
-                add_run(notes, voice, ctx, start2, limit, k2, unit2, rng.choice(modes), straight=st2)
-        elif end_run + 1.0 < limit and rng.random() < 0.4:
-            traw2 = min(limit - 0.6, end_run + rng.choice((0.5, 1.0)))
+            if sraw >= limit - 0.35:
+                sraw = end_run + 0.25
+            rem = limit - sraw
+            if rem <= 0.3:
+                break
+            if rem <= 2.4 and rng.random() < 0.45:
+                tt = sraw if (straight or not swing) else sp(sraw)
+                if tt < limit - 0.1:
+                    s = seg_at_time(ctx, tt)
+                    if s is not None:
+                        lane = voice.anchor(s, color=0.4)
+                        dur = max(0.3, min(rem - 0.05, 3.2))
+                        notes.append([tt, lane, max(0.08, min(dur, ctx["end"] - tt - 0.01))])
+                        maybe_dyad(tt, s, lane, dur)
+                end_run = limit
+                break
+            unit2, straight2 = unit, straight
+            if rng.random() < 0.45:
+                opts = [o for o in [(0.25, True), (1.0 / 3.0, True), (0.5, False)] if o[0] * spb >= 0.095] or [(0.5, False)]
+                unit2, straight2 = rng.choice(opts)
+            max_k2 = int(rem / unit2)
+            if max_k2 < 3:
+                unit2, straight2 = 0.5, (not swing)
+                max_k2 = int(rem / unit2)
+            if max_k2 < 3:
+                break
+            k2 = min(rng.randint(4, 9), max_k2)
+            start2 = sraw if straight2 else sp(sraw)
+            new_end = add_run(notes, voice, ctx, start2, limit, k2, unit2, rng.choice(modes), straight=straight2)
+            if new_end <= sraw + 1e-6:
+                break
+            end_run = new_end
+        if limit - end_run > 0.55 and end_run < limit - 0.3:
+            traw2 = end_run + 0.25
             tt = traw2 if (straight or not swing) else sp(traw2)
-            if tt < limit - 0.1:
+            if tt < limit - 0.08:
                 s = seg_at_time(ctx, tt)
                 if s is not None:
-                    lane = voice.anchor(s, color=0.4)
-                    dur = max(0.3, min(1.8, limit - tt - 0.05))
+                    lane = voice.anchor(s, color=0.35)
+                    dur = max(0.3, min(limit - tt - 0.04, 3.5))
                     notes.append([tt, lane, max(0.08, min(dur, ctx["end"] - tt - 0.01))])
                     maybe_dyad(tt, s, lane, dur)
         return
 
     if ptype == "answer":
-        form = rng.random()
-        if form < 0.5:
-            if length >= 4.25:
-                offs = [length - 2.0, length - 1.5, length - 1.0, length - 0.5]
-                if rng.random() < 0.4:
-                    offs = offs[rng.randrange(2):]
+        if length < 5.0:
+            if length >= 4.0:
+                offs = [length - 2.0, length - 1.5, length - 1.0, length - 0.45]
             else:
-                offs = [length - 1.5, length - 1.0, length - 0.5]
-        elif form < 0.8:
-            offs = [0.0, length - 1.5, length - 1.0, length - 0.5] if length >= 4 else [0.0, length - 1.0, length - 0.5]
+                offs = [max(0.0, length - 1.5), max(0.0, length - 1.0), max(0.0, length - 0.45)]
         else:
-            offs = [0.5, 1.0, 1.5] if length < 5 else [length - 3.0, length - 2.5, length - 2.0]
+            form = rng.random()
+            if form < 0.55:
+                call = [0.0, 0.5, 1.0] if length >= 6.5 else [0.0, 0.5]
+                ans = [length - 2.0, length - 1.5, length - 1.0, length - 0.45]
+                offs = call + ans
+                midpos = call[-1] + 0.8
+                while midpos < ans[0] - 1.0:
+                    offs.append(midpos)
+                    midpos += 1.3
+            else:
+                call = [0.0, 1.0] if length >= 7.0 else [0.0]
+                ans = [length - 2.0, length - 1.5, length - 1.0, length - 0.45]
+                offs = call + ans
+                midpos = call[-1] + 1.3
+                while midpos < ans[0] - 1.0:
+                    offs.append(midpos)
+                    midpos += 1.4
+            offs = sorted(set(round(x, 4) for x in offs if x < length - 0.08))
         for j, off in enumerate(offs):
             traw = t0 + off
             if traw >= limit - 0.12 or traw >= t1 - 0.10:
@@ -738,31 +874,71 @@ def _line_phrase(notes, voice, ctx, t0, t1, ptype, dyad_chance=0.0):
             elif j == 0:
                 lane = voice.anchor(s)
             else:
-                lane = voice.free(s, leap=(rng.random() < 0.25), strong=False)
+                lane = voice.free(s, leap=(rng.random() < 0.22), strong=False)
             if j + 1 < len(offs):
                 nt = t0 + offs[j + 1]
                 gap = max(0.15, sp(nt) - t) if swing else max(0.15, nt - traw)
             else:
-                gap = max(0.6, min(2.2, t1 - t - 0.15))
-            dur = min(gap * 0.8 if (j == 0 and len(offs) > 2 and off == 0.0) else gap * 0.62, 2.4)
-            dur = min(dur, max(0.07, t1 - t - 0.04))
+                gap = max(0.6, min(2.4, t1 - t - 0.1))
+            if gap > 1.15:
+                dur = gap * rng.uniform(0.84, 0.95)
+            else:
+                dur = gap * rng.uniform(0.58, 0.76)
+            dur = max(0.1, min(dur, 3.2, max(0.07, t1 - t - 0.03)))
             notes.append([t, lane, max(0.07, min(dur, ctx["end"] - t - 0.01))])
             maybe_dyad(t, s, lane, dur)
         return
 
     if ptype == "space":
-        if length >= 1.5:
-            traw = t0 + rng.choice((0.0, 0.0, 0.5, 1.0))
+        if length < 2.0:
+            traw = t0
             t = sp(traw)
-            if t < limit - 0.35:
+            if t < limit - 0.25:
                 s = seg_at_time(ctx, t)
                 if s is not None:
-                    lane = voice.cur if (voice.cur is not None and rng.random() < 0.25) else voice.anchor(s, color=0.5)
-                    dur = max(0.6, min(2.8, rng.uniform(1.2, 2.6)))
-                    dur = min(dur, t1 - t - 0.1)
-                    if dur > 0.3:
-                        notes.append([t, lane, max(0.08, min(dur, ctx["end"] - t - 0.01))])
-                        maybe_dyad(t, s, lane, dur)
+                    lane = voice.anchor(s, color=0.4)
+                    dur = max(0.25, min(1.8, t1 - t - 0.05))
+                    notes.append([t, lane, max(0.08, min(dur, ctx["end"] - t - 0.01))])
+                    maybe_dyad(t, s, lane, dur)
+            return
+        pickup_len = 1.0 if length >= 5.0 else 0.5
+        head = max(1.0, length - pickup_len)
+        n = max(1, int(round(head / 3.4)))
+        step = head / float(n)
+        for i in range(n):
+            traw = t0 + i * step
+            t = sp(traw) if (swing and abs(traw * 2 - round(traw * 2)) < 1e-6) else traw
+            if t >= limit - 0.2:
+                break
+            s = seg_at_time(ctx, t)
+            if s is None:
+                continue
+            lane = voice.anchor(s, color=0.45)
+            dur = max(0.4, min(3.0, step * rng.uniform(0.78, 0.90)))
+            dur = min(dur, max(0.1, t0 + head - t - 0.04))
+            if dur > 0.12:
+                notes.append([t, lane, max(0.08, min(dur, ctx["end"] - t - 0.01))])
+                maybe_dyad(t, s, lane, dur)
+        if length >= 4.0:
+            p0 = t0 + length - pickup_len
+            if pickup_len >= 1.0 and (60.0 / max(1.0, bpm)) / 3.0 >= 0.095:
+                poffs = [0.0, 1.0 / 3.0, 2.0 / 3.0]
+            else:
+                poffs = [0.0, 0.5] if pickup_len >= 0.75 else [0.0]
+            for j, po in enumerate(poffs):
+                traw = p0 + po
+                if traw >= limit - 0.1:
+                    continue
+                t = sp(traw) if (swing and abs(traw * 2 - round(traw * 2)) < 1e-6) else traw
+                if t >= t0 + length - 0.04 or t >= ctx["end"] - 0.04:
+                    continue
+                s = seg_at_time(ctx, t)
+                if s is None:
+                    continue
+                lane = voice.anchor(s, color=0.2) if j == len(poffs) - 1 else voice.free(s, strong=False)
+                nxt = p0 + (poffs[j + 1] if j + 1 < len(poffs) else pickup_len)
+                dur = max(0.12, min(0.55, (nxt - traw) * 0.75))
+                notes.append([t, lane, max(0.07, min(dur, ctx["end"] - t - 0.01))])
         return
 
 
@@ -784,7 +960,7 @@ def melodic_events(segs, inst, meta, slot, tm, style, rng, local_bpm):
     notes = []
     for t0, t1, ptype in phrases:
         _line_phrase(notes, voice, ctx, t0, t1, ptype)
-    notes = bridge_gaps(notes, voice, ctx, 3.25)
+    notes = bridge_gaps(notes, voice, ctx, is_bass=False)
     return fix_mono_durs(notes)
 
 
@@ -966,7 +1142,7 @@ def bass_events(segs, inst, meta, slot, tm, style, rng, local_bpm):
                 add_run(notes, voice, ctx, tf, min(t1, t0 + bl + blen), k, unit,
                         rng.choice(("scale", "penta", "scale")), straight=straight, finish=True)
             bl += blen
-    notes = bridge_gaps(notes, voice, ctx, 3.25, is_bass=True)
+    notes = bridge_gaps(notes, voice, ctx, is_bass=True)
     return fix_mono_durs(notes)
 
 
@@ -1080,7 +1256,7 @@ def keys_events(segs, inst, meta, slot, tm, style, rng, local_bpm):
                                require_fast=nbeats >= 8, require_slow=nbeats >= 12)
         for t0, t1, ptype in phrases:
             _line_phrase(notes, voice, ctx, t0, t1, ptype, dyad_chance=0.28)
-        return bridge_gaps(notes, voice, ctx, 3.25)
+        return bridge_gaps(notes, voice, ctx, is_bass=False)
     phrases = plan_phrases(nbeats, meter, style, rng, busy, weights=KEYS_W.get(style, KEYS_W["straight"]),
                            require_fast=nbeats >= 8, require_slow=nbeats >= 12)
     for t0, t1, ptype in phrases:
@@ -1090,7 +1266,7 @@ def keys_events(segs, inst, meta, slot, tm, style, rng, local_bpm):
             _keys_arp(notes, voice, ctx, t0, t1)
         else:
             _line_phrase(notes, voice, ctx, t0, t1, ptype)
-    return bridge_gaps(notes, voice, ctx, 3.25)
+    return bridge_gaps(notes, voice, ctx, is_bass=False)
 
 
 # ---------------------------------------------------------------- kits
@@ -1140,18 +1316,18 @@ def _kit_segments(total_bars, nbeats, rng, weights, style):
 KIT_SOLO_PRIO = {1: 6, 2: 6, 3: 2, 4: 3, 5: 2, 6: 4, 7: 4, 8: 7}
 
 KIT_SOLO_W = {
-    "swing":    {"ride": 0.18, "sync": 0.11, "toms": 0.12, "roll": 0.11, "flurry": 0.08, "stop": 0.17, "space": 0.23},
-    "bebop":    {"ride": 0.11, "sync": 0.10, "toms": 0.14, "roll": 0.13, "flurry": 0.12, "stop": 0.17, "space": 0.23},
-    "straight": {"ride": 0.00, "sync": 0.25, "toms": 0.11, "roll": 0.11, "flurry": 0.11, "stop": 0.21, "space": 0.21},
-    "latin":    {"ride": 0.00, "sync": 0.27, "toms": 0.12, "roll": 0.10, "flurry": 0.11, "stop": 0.19, "space": 0.21},
-    "funk":     {"ride": 0.00, "sync": 0.28, "toms": 0.11, "roll": 0.09, "flurry": 0.11, "stop": 0.20, "space": 0.21},
-    "ballad":   {"ride": 0.24, "sync": 0.05, "toms": 0.10, "roll": 0.10, "flurry": 0.02, "stop": 0.18, "space": 0.31},
-    "waltz":    {"ride": 0.18, "sync": 0.07, "toms": 0.13, "roll": 0.12, "flurry": 0.06, "stop": 0.18, "space": 0.26},
+    "swing":    {"ride": 0.22, "sync": 0.12, "toms": 0.14, "roll": 0.15, "flurry": 0.14, "stop": 0.12, "space": 0.11},
+    "bebop":    {"ride": 0.16, "sync": 0.12, "toms": 0.15, "roll": 0.16, "flurry": 0.18, "stop": 0.12, "space": 0.11},
+    "straight": {"ride": 0.00, "sync": 0.30, "toms": 0.13, "roll": 0.15, "flurry": 0.16, "stop": 0.14, "space": 0.12},
+    "latin":    {"ride": 0.00, "sync": 0.31, "toms": 0.14, "roll": 0.14, "flurry": 0.15, "stop": 0.14, "space": 0.12},
+    "funk":     {"ride": 0.00, "sync": 0.32, "toms": 0.13, "roll": 0.14, "flurry": 0.15, "stop": 0.14, "space": 0.12},
+    "ballad":   {"ride": 0.27, "sync": 0.07, "toms": 0.12, "roll": 0.14, "flurry": 0.05, "stop": 0.13, "space": 0.22},
+    "waltz":    {"ride": 0.22, "sync": 0.10, "toms": 0.15, "roll": 0.15, "flurry": 0.10, "stop": 0.13, "space": 0.15},
 }
 
 BRUSH_SOLO_W = {
-    "ballad": {"ride": 0.30, "sync": 0.03, "toms": 0.08, "roll": 0.12, "flurry": 0.02, "stop": 0.16, "space": 0.29},
-    "waltz":  {"ride": 0.26, "sync": 0.05, "toms": 0.12, "roll": 0.14, "flurry": 0.03, "stop": 0.16, "space": 0.24},
+    "ballad": {"ride": 0.32, "sync": 0.05, "toms": 0.12, "roll": 0.16, "flurry": 0.06, "stop": 0.12, "space": 0.17},
+    "waltz":  {"ride": 0.30, "sync": 0.08, "toms": 0.14, "roll": 0.18, "flurry": 0.07, "stop": 0.12, "space": 0.11},
 }
 
 
@@ -1444,20 +1620,34 @@ def kit_drums(style, meter, nbeats, rng, local_bpm, inst_id):
         ev = [(0, CR), (0, K)]
         if rng.random() < 0.4:
             ev.append((0, SN))
-        if d >= 2 and rng.random() < 0.35:
-            t = rng.choice((1.0, d / 2.0))
-            if 0.4 < t < d - 0.4:
-                ev.append((t, rng.choice((SN, TH, TF, K))))
-        if style == "ballad" and rng.random() < 0.5:
+        if d >= 1.5:
+            if is_brush:
+                t = 1.0
+                while t < d - 0.35:
+                    ev.append((t, HAT))
+                    if t + 0.5 < d - 0.35 and rng.random() < 0.5:
+                        ev.append((t + 0.5, SN if style in ("ballad", "waltz") else HAT))
+                    t += 1.0
+            else:
+                step = 0.5 if (can(0.5) and local_bpm <= 195.0) else 1.0
+                pulse = RD if swing else HAT
+                t = step
+                while t < d - 0.35:
+                    ev.append((t, pulse))
+                    t += step
+                if d >= 2.5:
+                    ev.append((1.5 if meter != 3 else 1.0, SN))
+                if d >= 3.0:
+                    ev.append((2.0, K))
+        if style == "ballad" and rng.random() < 0.35:
             for t, ln in ((d - 1.0, SN), (d - 0.5, TF)):
                 if t >= 0.2:
                     ev.append((t, ln))
-            return ev
         pu = fine if (can(fine) and rng.random() < 0.7) else mid
-        n = 2 if rng.random() < 0.65 else 3
-        while n > 1 and n * pu > max(0.4, d - 0.8):
+        n = 2 if rng.random() < 0.45 else 3
+        while n > 1 and n * pu > max(0.4, d - 0.6):
             n -= 1
-        pat = rng.choice(([SN, SN], [SN, TF], [TH, TF], [SN, SN, TF], [SN, TH, TF], [TH, TH, TF]))
+        pat = rng.choice(([SN, SN], [SN, TF], [TH, TF], [SN, SN, TF], [SN, TH, TF], [TH, TH, TF], [SN, SN, SN, TF]))
         start = d - n * pu
         for i in range(n):
             t = start + i * pu
@@ -1491,18 +1681,68 @@ def kit_drums(style, meter, nbeats, rng, local_bpm, inst_id):
 
     def b_space(d):
         ev = []
+        beats = int(math.ceil(d - 1e-6))
         if is_brush:
             ev.append((0, HAT))
-            if d >= 1.5 and rng.random() < 0.5:
-                ev.append((rng.choice((0.5, 1.0)), rng.choice((HAT, SN))))
-            elif d >= 0.9 and rng.random() < 0.55:
-                ev.append((max(0.2, d - (0.5 if d >= 1.5 else mid)), rng.choice((SN, TF))))
-        else:
-            ev.append((0, rng.choice((K, SN, K))))
-            if d >= 1.5 and rng.random() < 0.5:
-                ev.append((rng.choice((0.5, 1.0)), rng.choice((HAT, RD, SN, TF, K))))
-            elif d >= 0.9 and rng.random() < 0.55:
-                ev.append((max(0.2, d - (0.5 if d >= 1.5 else mid)), rng.choice((SN, TF, K))))
+            for b in range(beats):
+                if b >= d - 0.03:
+                    break
+                if b > 0:
+                    ev.append((b, HAT))
+                if b % 2 == 1 and style in ("ballad", "waltz"):
+                    ev.append((b, SN))
+                elif b + 0.5 < d - 0.04 and rng.random() < 0.55:
+                    ev.append((b + 0.5, HAT))
+            if rng.random() < 0.5:
+                ev.append((0, RD))
+            if d >= 1.6 and rng.random() < 0.5:
+                ev.append((d - 0.5, rng.choice((SN, TF))))
+            return ev
+        step = 0.5 if (can(0.5) and local_bpm <= 195.0) else 1.0
+        pulse = RD if swing else HAT
+        t = 0.0
+        while t < d - 0.03:
+            ev.append((t, pulse))
+            t += step
+        ev.append((0, K))
+        if d >= 1.2 and meter != 3:
+            ev.append((1.0, SN))
+        if d >= 2.2:
+            ev.append((min(d - 0.5, 2.0), K))
+        if d >= 3.0 and meter != 3:
+            ev.append((3.0, SN))
+        if swing and d >= 2.0 and rng.random() < 0.6:
+            ev.append((0, HAT))
+        if d >= 1.5 and rng.random() < 0.45:
+            ev.append((d - 0.5, rng.choice((SN, TH, TF))))
+        return ev
+
+    def pulse_ev(d, ptype):
+        ev = []
+        if ptype in ("ride", "stop", "space"):
+            return ev
+        if is_brush:
+            t = 0.0
+            while t < d - 0.03:
+                ev.append((t, HAT))
+                if t + 0.5 < d - 0.04 and rng.random() < 0.5:
+                    ev.append((t + 0.5, HAT if style not in ("ballad", "waltz") else SN))
+                t += 1.0
+            return ev
+        if swing:
+            beats = int(math.ceil(d - 1e-6))
+            for b in range(beats):
+                if b >= d - 0.03:
+                    break
+                ev.append((b, RD))
+                if b % 2 == 1 and b + 0.5 < d - 0.04:
+                    ev.append((b + 0.5, HAT))
+            return ev
+        step = 0.5 if (can(0.5) and local_bpm <= 195.0) else 1.0
+        t = 0.0
+        while t < d - 0.03:
+            ev.append((t, HAT))
+            t += step
         return ev
 
     handlers = {"ride": b_ride, "roll": b_roll, "toms": b_toms, "sync": b_sync,
@@ -1551,30 +1791,30 @@ def kit_drums(style, meter, nbeats, rng, local_bpm, inst_id):
                     pool["space"] = 0.0
                 if run >= 2 and prev in pool:
                     pool[prev] = 0.0
-                if dense_run >= 2:
+                if dense_run >= 3:
                     for k in dense_set:
                         if k in pool:
                             pool[k] = 0.0
-                elif dense_run == 1:
+                elif dense_run == 2:
                     for k in dense_set:
                         if k in pool:
-                            pool[k] *= 0.45
+                            pool[k] *= 0.50
                     if "stop" in pool:
                         pool["stop"] *= 1.15
-                    if "space" in pool:
-                        pool["space"] *= 1.20
-                if busy_run >= 2:
+                    if "sync" in pool:
+                        pool["sync"] *= 0.85
+                if busy_run >= 3:
                     for k in busy_set:
                         if k in pool:
                             pool[k] = 0.0
-                elif busy_run == 1:
+                elif busy_run == 2:
                     for k in busy_set:
                         if k in pool:
-                            pool[k] *= 0.55
+                            pool[k] *= 0.60
                     if "stop" in pool:
                         pool["stop"] *= 1.25
                     if "space" in pool:
-                        pool["space"] *= 1.25
+                        pool["space"] *= 1.20
                 tot = sum(max(0.0, v) for v in pool.values())
                 if tot <= 0:
                     pool = dict(weights)
@@ -1648,6 +1888,10 @@ def kit_drums(style, meter, nbeats, rng, local_bpm, inst_id):
                     ev.append((0.0, CR))
                 elif r < 0.30:
                     ev.append((0.0, OPEN if style in ("funk", "latin", "straight") else RD))
+        ev = ev + pulse_ev(d, ptype)
+        if (not is_brush and ptype in ("sync", "toms", "flurry") and d >= 1.5
+                and style in ("funk", "latin", "straight") and rng.random() < 0.30):
+            ev.append((d - 0.5, OPEN))
         for rel, lane in ev:
             tt = start + rel
             if tt >= nbeats - 0.03:
@@ -1908,10 +2152,66 @@ def patch_windows(notes, cStart, mStart, tm, segs, windows, is_kit, inst_id, rng
                 ref = prev[-1][1] if prev else 4
                 lane = min(tones, key=lambda x: (abs(x - ref), -x))
             dur = min(dur, max(0.08, rel1 - pos - 0.02))
-            notes.append([round(pos, 3), lane, round(dur, 3)])
+            extra = [] if is_kit else [0]
+            notes.append([round(pos, 3), lane, round(dur, 3)] + extra)
             need -= 1
             added += 1
     return added
+
+
+def close_silences_clock(notes, cStart, segs, clock_sec, is_bass, rng, max_sil_sec=0.60):
+    """Last pass in clock time: no dead holes longer than about half a second."""
+    if not notes:
+        return notes
+    out = notes
+    with_oct = len(out[0]) > 3
+    limit_beats = (max_sil_sec * (0.72 if is_bass else 1.0)) / max(0.03, clock_sec)
+    inserted = 0
+    guard = 0
+    while guard < 240 and inserted < 160:
+        guard += 1
+        out.sort(key=lambda n: (n[0], n[1]))
+        groups = []
+        for n in out:
+            t = n[0]
+            if groups and abs(groups[-1][0] - t) < 1e-3:
+                groups[-1][1] = max(groups[-1][1], n[0] + n[2])
+            else:
+                groups.append([t, n[0] + n[2], n[1]])
+        target = None
+        if groups and groups[0][0] > limit_beats:
+            target = (0.0, groups[0][0], 4, True)
+        for i in range(len(groups) - 1):
+            a = groups[i][1]
+            b = groups[i + 1][0]
+            sil = b - a
+            if sil > limit_beats and (target is None or (not target[3] and sil > target[1] - target[0])):
+                target = (a, b, groups[i][2], False)
+        if target is None:
+            break
+        a, b, ref, leading = target
+        if leading:
+            mid = 0.0
+            dur = max(0.15, min(2.0, b - mid - min(limit_beats * 0.65, 0.9)))
+        else:
+            mid = (a + b) / 2.0
+            dur = max(0.12, min(2.6, b - mid - min(0.12, max(0.04, limit_beats * 0.2))))
+        mid = round(mid, 3)
+        if any(abs(n[0] - mid) < 0.055 for n in out):
+            break
+        seg = make_seg_lookup(segs, cStart + mid) if segs else None
+        tones = chord_tones(seg) if seg else [1, 3, 5, 8]
+        pref = ([t for t in tones if t in (1, 3, 5, 8)] or tones) if is_bass else tones
+        cand = [t for t in pref if t != ref] or pref
+        lane = min(cand, key=lambda x: (abs(x - ref), rng.random()))
+        dur = round(max(0.08, min(dur, b - mid - 0.04 if leading else dur)), 3)
+        item = [mid, int(lane), dur]
+        if with_oct:
+            item.append(0)
+        out.append(item)
+        inserted += 1
+    out.sort(key=lambda n: (n[0], n[1]))
+    return out
 
 
 def cap_kit_events(notes, dur_sec, max_ev_per_sec=16.0):
@@ -1981,6 +2281,7 @@ def fill_long_gaps(notes, max_gap, is_kit, segs, cStart):
     """Keep gaps under the 2-char delta limit of the data format."""
     if not notes:
         return notes
+    extra = [] if is_kit else ([0] if len(notes[0]) > 3 else [])
     fixed = [notes[0]]
     for n in notes[1:]:
         base = fixed[-1][0]
@@ -1995,7 +2296,7 @@ def fill_long_gaps(notes, max_gap, is_kit, segs, cStart):
                     seg = make_seg_lookup(segs, cStart + t) if segs else None
                     tones = chord_tones(seg) if seg else [1, 3, 5, 8]
                     lane = tones[j % len(tones)]
-                fixed.append([t, lane, 0.1 if is_kit else 0.25])
+                fixed.append([t, lane, 0.1 if is_kit else 0.25] + extra)
         fixed.append(n)
     return fixed
 
@@ -2064,7 +2365,9 @@ def build():
                     style_use = "swing"
                 else:
                     style_use = style
-                if m.get("kit"):
+                is_kit = bool(m.get("kit"))
+                segs = m.get("segs") or []
+                if is_kit:
                     if inst_id == "Drums" or inst_id == "Brushes":
                         notes = kit_drums(style_use, meter, mEnd - mStart, rng, local_bpm, inst_id)
                     else:
@@ -2072,7 +2375,6 @@ def build():
                     for n in notes:
                         n[2] = 0.1
                 else:
-                    segs = m.get("segs") or []
                     if not segs:
                         errors.append((sid, si, inst_id, "no segs"))
                         continue
@@ -2082,9 +2384,12 @@ def build():
                         notes = melodic_events(segs, inst, meta, slot_info, tm, style_use, rng, local_bpm)
                     else:
                         notes = keys_events(segs, inst, meta, slot_info, tm, style_use, rng, local_bpm)
+                    notes = decorate_octaves(notes, inst_id, rng)
                 # convert to clock beats relative to slot start
                 out = []
-                for t, lane, dur in notes:
+                for n in notes:
+                    t, lane, dur = n[0], n[1], n[2]
+                    octv = int(n[3]) if len(n) > 3 else 0
                     if t < -1e-6 or t >= (mEnd - mStart) - 0.05:
                         continue
                     c0 = to_clock(tm, mStart + t) - cStart
@@ -2093,10 +2398,11 @@ def build():
                     cd = round(max(0.05, c1 - c0), 3)
                     if c0 < -0.01 or c0 > (cEnd - cStart) + 0.01:
                         continue
-                    out.append([c0, int(lane), cd])
+                    out.append([c0, int(lane), cd] + ([octv] if not is_kit else []))
                 out.sort(key=lambda n: (n[0], n[1]))
-                segs = m.get("segs") or []
-                is_kit = bool(m.get("kit"))
+                if not is_kit:
+                    is_bass_inst = inst_id in ("UprightBass", "ElectricBass")
+                    out = close_silences_clock(out, cStart, segs, clock_sec, is_bass_inst, rng)
                 slot_wins = sorted(wins_by_slot.get(si, ()))
                 patch_windows(out, cStart, mStart, tm, segs, slot_wins, is_kit, inst_id, rng)
                 out.sort(key=lambda n: (n[0], n[1]))
@@ -2116,11 +2422,14 @@ def build():
                 if is_kit:
                     for n in out:
                         n[2] = 0.1
-                elif is_mono:
-                    out = clean_mono(out, slen)
                 else:
-                    for n in out:
-                        n[2] = max(0.06, min(n[2], slen - n[0] - 0.01))
+                    is_bass_inst = inst_id in ("UprightBass", "ElectricBass")
+                    out = close_silences_clock(out, cStart, segs, clock_sec, is_bass_inst, rng)
+                    if is_mono:
+                        out = clean_mono(out, slen)
+                    else:
+                        for n in out:
+                            n[2] = max(0.06, min(n[2], slen - n[0] - 0.01))
                 out.sort(key=lambda n: (n[0], n[1]))
                 solos[sid].setdefault(inst_id, {})[str(si)] = {
                     "notes": out,
@@ -2138,18 +2447,22 @@ def build():
 # ---------------------------------------------------------------- encode
 
 def encode_solo(notes):
-    """notes: [[clockOffsetBeats, lane, clockDurBeats], ...] sorted.
-    Layout per note: 2 base36 delta centibeats, 1 base36 lane-1 (0..7), 2 base36 dur centibeats."""
+    """notes: [[clockOffsetBeats, lane, clockDurBeats, oct?], ...] sorted.
+    Layout per note: 2 base36 delta centibeats, 1 base36 lane/octave code, 2 base36 dur centibeats.
+    Lane code: 0..7 normal, 8..15 octave up (+1), 16..23 octave down (-1)."""
     parts = []
     prev = 0
-    for off, lane, dur in notes:
+    for n in notes:
+        off, lane, dur = n[0], n[1], n[2]
+        octv = int(n[3]) if len(n) > 3 else 0
         cb = int(round(off * 100))
         delta = max(0, cb - prev)
         if delta > 1295:
             raise ValueError("delta too big %d" % delta)
         dcb = int(round(dur * 100))
         dcb = max(6, min(1295, dcb))
-        parts.append(b36(delta, 2) + b36(max(0, min(7, lane - 1)), 1) + b36(dcb, 2))
+        code = max(0, min(7, lane - 1)) + (8 if octv > 0 else (16 if octv < 0 else 0))
+        parts.append(b36(delta, 2) + b36(code, 1) + b36(dcb, 2))
         prev = cb
     return "".join(parts)
 
@@ -2212,13 +2525,16 @@ def main():
                     bad += 1
                     continue
                 prev = 0
-                for k, (off, lane, dur) in enumerate(src):
+                for k, n in enumerate(src):
+                    off, lane, dur = n[0], n[1], n[2]
+                    octv = int(n[3]) if len(n) > 3 else 0
                     chunk = s[k * 5:k * 5 + 5]
                     d = int(chunk[0:2], 36)
-                    ln = int(chunk[2], 36) + 1
-                    du = int(chunk[3:5], 36)
+                    code = int(chunk[2], 36)
+                    ln = code % 8 + 1
+                    o2 = 1 if 8 <= code < 16 else (-1 if code >= 16 else 0)
                     prev += d
-                    if abs(prev - off * 100) > 1 or ln != lane:
+                    if abs(prev - off * 100) > 1 or ln != lane or o2 != octv:
                         bad += 1
                 checked += 1
     print("roundtrip checked", checked, "bad", bad)

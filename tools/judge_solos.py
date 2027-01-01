@@ -69,8 +69,17 @@ def main():
                 times = [n[0] for n in inside]
                 gaps = [times[i + 1] - times[i] for i in range(len(times) - 1)]
                 maxgap = max(gaps) if gaps else wlen
+                ends = {}
+                for n in inside:
+                    k = int(round(n[0] * 1000))
+                    e = n[0] + n[2]
+                    if k not in ends or e > ends[k]:
+                        ends[k] = e
+                oks = sorted(ends)
+                sil = [(oks[i + 1] / 1000.0) - ends[oks[i]] for i in range(len(oks) - 1)]
+                maxsil = max(0.0, max(sil) if sil else wlen) * 60.0 / max(30.0, base_bpm)
                 rec = dict(song=sid, chair=cid, inst=inst, slot=si, wlen=wlen, n=n_notes,
-                           dens=dens, ev=ev_rate, maxgap=maxgap, style=style, bpm=bpm,
+                           dens=dens, ev=ev_rate, maxgap=maxgap, maxsil=maxsil, style=style, bpm=bpm,
                            fmt=w.get("format"))
                 win_stats.append(rec)
                 if wlen >= 7.5 and n_notes < 8:
@@ -79,6 +88,8 @@ def main():
                     problems.append(("ev_rate", rec))
                 if maxgap > 14:
                     problems.append(("gap", rec))
+                if maxsil > 1.5:
+                    problems.append(("silence", rec))
                 kind = kind_of.get(inst, "?")
                 mp = (maps.get("slot:%d" % si) or {}).get(inst) or {}
                 segs = mp.get("segs") or []
@@ -114,16 +125,19 @@ def main():
     by = defaultdict(list)
     for r in win_stats:
         by[r["style"]].append(r)
-    print("\nstyle       wins   notes  dens   ev/s   maxgap  windows<8notes(len>=8)")
+    print("\nstyle       wins   notes  dens   ev/s   maxgap  maxsil  windows<8notes(len>=8)")
     for st, rs in sorted(by.items()):
         few = sum(1 for r in rs if r["wlen"] >= 7.5 and r["n"] < 8)
-        print("%-10s %5d %7d  %.2f  %5.1f   %5.1f   %d" % (
+        print("%-10s %5d %7d  %.2f  %5.1f   %5.1f   %5.2f    %d" % (
             st, len(rs), sum(r["n"] for r in rs), statistics.mean(r["dens"] for r in rs),
-            statistics.mean(r["ev"] for r in rs), max(r["maxgap"] for r in rs), few))
-    print("\nnotes per solo: min %d max %d total %d" % (
+            statistics.mean(r["ev"] for r in rs), max(r["maxgap"] for r in rs),
+            statistics.mean(r["maxsil"] for r in rs), few))
+    all_notes = [n for sid in solos.values() for i in sid.values() for s in i.values() for n in s["notes"]]
+    oct_notes = sum(1 for n in all_notes if len(n) > 3 and n[3] != 0)
+    print("\nnotes per solo: min %d max %d total %d (octave notes %d, %.1f%%)" % (
         min(len(s["notes"]) for sid in solos.values() for i in sid.values() for s in i.values()),
         max(len(s["notes"]) for sid in solos.values() for i in sid.values() for s in i.values()),
-        sum(len(s["notes"]) for sid in solos.values() for i in sid.values() for s in i.values())))
+        len(all_notes), oct_notes, 100.0 * oct_notes / max(1, len(all_notes))))
     short = [r for r in win_stats if r["wlen"] < 12]
     print("short windows(<12 beats):", len(short), "with <6 notes:", sum(1 for r in short if r["n"] < 6),
           "with <8 notes:", sum(1 for r in short if r["n"] < 8))

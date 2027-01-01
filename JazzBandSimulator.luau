@@ -304,7 +304,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local RAW_BASE = "https://raw.githubusercontent.com/ThePenguinMafia/JazzBandSimulator/main/"
 local IMPROV_PARTS = 4
-local DATA_TAG = "v7"
+local DATA_TAG = "v8"
 local IMPROV_KEYS = {
 	Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D, Enum.KeyCode.F,
 	Enum.KeyCode.J, Enum.KeyCode.K, Enum.KeyCode.L, Enum.KeyCode.Semicolon,
@@ -1286,6 +1286,7 @@ local Improv = {
 	entries = {},
 	slotCache = {},
 	mono = true,
+	octaveDir = 0,
 	laneDown = {},
 	laneTokens = {},
 	tokenSeq = 0,
@@ -1358,11 +1359,20 @@ local function decodeSolo(str)
 	local prev = 0
 	for i = 1, #str, 5 do
 		local d = tonumber(string.sub(str, i, i + 1), 36)
-		local ln = tonumber(string.sub(str, i + 2, i + 2), 36)
+		local code = tonumber(string.sub(str, i + 2, i + 2), 36)
 		local du = tonumber(string.sub(str, i + 3, i + 4), 36)
-		if d and ln and du then
+		if d and code and du then
 			prev += d
-			table.insert(out, { off = prev / 100, lane = ln + 1, dur = math.max(0.06, du / 100) })
+			local oct = 0
+			local lane = code + 1
+			if code >= 16 then
+				oct = -1
+				lane = code - 16 + 1
+			elseif code >= 8 then
+				oct = 1
+				lane = code - 8 + 1
+			end
+			table.insert(out, { off = prev / 100, lane = lane, dur = math.max(0.06, du / 100), oct = oct })
 		end
 	end
 	return out
@@ -1403,6 +1413,18 @@ local function improvRemoveRelease(lane, token)
 	end
 end
 
+local function improvSetOctave(dir)
+	dir = dir or 0
+	if Improv.octaveDir == dir then return end
+	local prev = Improv.octaveDir or 0
+	local inputMod = State.modules.Input
+	Improv.octaveDir = dir
+	if inputMod and type(inputMod.SetOctaveTouch) == "function" then
+		if prev ~= 0 then pcall(inputMod.SetOctaveTouch, prev, false) end
+		if dir ~= 0 then pcall(inputMod.SetOctaveTouch, dir, true) end
+	end
+end
+
 local function improvPanic()
 	local now = workspace:GetServerTimeNow()
 	for lane in pairs(Improv.laneDown) do
@@ -1411,6 +1433,7 @@ local function improvPanic()
 	Improv.laneDown = {}
 	Improv.laneTokens = {}
 	Improv.releases = {}
+	improvSetOctave(0)
 end
 
 local function improvReset()
@@ -1495,7 +1518,7 @@ local function improvRebuild(key, songId, instId, wins, plan)
 				for _, n in ipairs(notes) do
 					if n.off >= rel0 - 1e-4 and n.off < rel1 - 1e-4 then
 						table.insert(Improv.entries, {
-							beat = slotStart + n.off, lane = n.lane, dur = n.dur,
+							beat = slotStart + n.off, lane = n.lane, dur = n.dur, oct = n.oct or 0,
 							done = sameKey and prevBeat ~= nil and (slotStart + n.off) < prevBeat - 0.05 or false,
 						})
 						added += 1
@@ -1526,6 +1549,7 @@ local function improvPressEntry(e, secPerBeat)
 			improvRemoveRelease(lane, tok)
 		end
 	end
+	improvSetOctave(e.oct or 0)
 	if not improvPressNow(e.lane, stamp) then
 		return false
 	end
@@ -1618,6 +1642,9 @@ local function improvReleasesStep()
 				Improv.laneTokens[r.lane] = nil
 			end
 		end
+	end
+	if next(Improv.laneDown) == nil and (Improv.octaveDir or 0) ~= 0 then
+		improvSetOctave(0)
 	end
 end
 
