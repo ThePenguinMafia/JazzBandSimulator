@@ -36,6 +36,7 @@ def main():
     for path in sorted(glob.glob(os.path.join(G.IMPROV, "*.json"))):
         meta = json.load(open(path))
         sid = meta["id"]
+        base_bpm = meta.get("bpm") or 120
         slots = {s["index"]: s for s in meta.get("slots", [])}
         maps = meta.get("maps") or {}
         for cid, ch in meta["chairs"].items():
@@ -62,7 +63,7 @@ def main():
                 n_notes = len(inside)
                 style = solo["style"]
                 bpm = solo["bpm"]
-                dur_sec = wlen * 60.0 / max(40.0, bpm)
+                dur_sec = wlen * 60.0 / max(30.0, base_bpm)
                 ev_rate = 2.0 * n_notes / max(0.2, dur_sec)
                 dens = n_notes / max(0.1, wlen)
                 times = [n[0] for n in inside]

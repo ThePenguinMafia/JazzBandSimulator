@@ -246,13 +246,35 @@ def _templates(style, meter):
     return None
 
 
-def rhythm_grid(nbeats, meter, style, swing_frac, rng, local_bpm, dense=0.0):
+# How busy each melodic/keys instrument plays. Lower = more rests and air.
+INST_BUSY = {
+    "Flute": 0.74,
+    "Clarinet": 0.78,
+    "AltoSax": 0.96,
+    "TenorSax": 1.0,
+    "BariSax": 0.86,
+    "Trumpet": 1.0,
+    "Trombone": 0.92,
+    "BassTrombone": 0.84,
+    "Piano": 0.92,
+    "EPiano": 0.84,
+    "Organ": 0.74,
+    "Accordion": 0.78,
+    "JazzGuitar": 0.84,
+    "Vibraphone": 0.82,
+    "UprightBass": 1.0,
+    "ElectricBass": 1.0,
+}
+
+
+def rhythm_grid(nbeats, meter, style, swing_frac, rng, local_bpm, dense=0.0, busy=1.0):
     """Return straight-grid positions (musical beats relative to slot start)."""
     pos = []
     if style in ("latin", "funk"):
         tpls = _templates(style, meter)
         # 16th templates only when the tempo can carry them
         use16 = local_bpm <= (138 if style == "latin" else 150)
+        thin = max(0.0, (1.0 - busy) * 0.5) + dense * 0.4
         bar = 0
         t0 = 0.0
         idx = rng.randrange(len(tpls))
@@ -268,7 +290,7 @@ def rhythm_grid(nbeats, meter, style, swing_frac, rng, local_bpm, dense=0.0):
             for p in tpl:
                 pp = t0 + p
                 if pp < nbeats - 0.15:
-                    if use16 and rng.random() < 0.08 + dense:
+                    if rng.random() < thin:
                         continue
                     pos.append(pp)
             if use16 and rng.random() < 0.35 and t0 + meter - 0.6 < nbeats:
@@ -299,7 +321,7 @@ def rhythm_grid(nbeats, meter, style, swing_frac, rng, local_bpm, dense=0.0):
                     if b + 0.5 < clen:
                         base.append((b + 0.5, 1))
             cand = [(p, w) for p, w in base if p < clen - 0.2]
-            k = max(2, int(round(clen * (0.55 + dense * 0.15))))
+            k = max(2, int(round(clen * (0.55 * busy + dense * 0.15))))
             k = min(k, len(cand))
             chosen = []
             pool = cand[:]
@@ -329,8 +351,8 @@ def rhythm_grid(nbeats, meter, style, swing_frac, rng, local_bpm, dense=0.0):
     fast = local_bpm > 192
     grid = 1.0 if fast else 0.5
     phrase = 2 * meter
-    p_play = {"swing": 0.62, "bebop": 0.80, "straight": 0.70, "waltz": 0.68}.get(style, 0.68) + dense
-    p_play = max(0.35, min(0.92, p_play))
+    p_play = ({"swing": 0.52, "bebop": 0.60, "straight": 0.50, "waltz": 0.54}.get(style, 0.54) + dense) * busy
+    p_play = max(0.26, min(0.72, p_play))
     t = 0.0
     rest_run = 0
     while t < nbeats - 1e-6:
@@ -338,10 +360,10 @@ def rhythm_grid(nbeats, meter, style, swing_frac, rng, local_bpm, dense=0.0):
         if pp < 0.01:
             on = True
         elif pp >= phrase - grid + 1e-6:
-            on = rng.random() < (0.22 if style != "bebop" else 0.45)
+            on = rng.random() < (0.16 if style != "bebop" else 0.30)
         else:
             on = rng.random() < p_play
-        if rest_run >= 2:
+        if rest_run >= 3:
             on = True
         if not on and fast and abs(t - round(t)) >= 0.01:
             on = False
@@ -377,11 +399,11 @@ def ensure_min_density(pos, nbeats, meter, style, local_bpm, rng):
     pos = sorted(set(pos))
     # max gap target
     if style == "ballad":
-        max_gap = 2.5
+        max_gap = 3.0
     elif style in ("latin", "funk"):
-        max_gap = 1.6
+        max_gap = 2.2
     else:
-        max_gap = 1.4
+        max_gap = 2.0
     if not pos:
         pos = [0.0]
     prev = pos[0]
@@ -491,10 +513,11 @@ def melodic_events(segs, inst, meta, slot, tm, style, rng, local_bpm):
     low_inst = inst["id"] in ("BassTrombone", "BariSax")
     if low_inst:
         center_lane = 4.0
-    dense = 0.12 if meta.get("difficulty", 3) >= 4 else 0.0
+    dense = 0.04 if meta.get("difficulty", 3) >= 4 else 0.0
     if style == "bebop":
-        dense += 0.08
-    straight = rhythm_grid(nbeats, meter, style, swing_frac, rng, local_bpm, dense)
+        dense += 0.03
+    busy = INST_BUSY.get(inst["id"], 1.0)
+    straight = rhythm_grid(nbeats, meter, style, swing_frac, rng, local_bpm, dense, busy)
     times = [swing_pos(t, swing_frac) for t in straight]
     line = Line(inst["id"], center_lane, style, rng)
     notes = []
@@ -647,30 +670,36 @@ def keys_events(segs, inst, meta, slot, tm, style, rng, local_bpm):
     # Vibraphone behaves like a melodic line with occasional dyads
     swing_frac = is_swung(style, meta)
     center_lane = 4.5
-    dense = 0.1 if meta.get("difficulty", 3) >= 4 else 0.0
+    dense = 0.04 if meta.get("difficulty", 3) >= 4 else 0.0
     if style == "bebop":
-        dense += 0.08
-    straight = rhythm_grid(nbeats, meter, style, swing_frac, rng, local_bpm, dense)
+        dense += 0.03
+    busy = INST_BUSY.get(inst_id, 1.0)
+    straight = rhythm_grid(nbeats, meter, style, swing_frac, rng, local_bpm, dense, busy)
     # thicken rhythm slightly (comping instruments often keep time)
     straight = sorted(set(straight))
     times = [swing_pos(t, swing_frac) for t in straight]
     line = Line(inst_id, center_lane, style, rng)
     notes = []
     bar_index = 0
-    event_cap_per_beat = 6.0 * 60.0 / max(60.0, local_bpm)  # onsets per beat budget (events/s ~ 12)
+    event_cap_per_beat = 4.2 * 60.0 / max(60.0, local_bpm)  # onsets per beat budget (notes/s ~ 4.2)
     # choose per 2-bar cell a mode
     cell = 2 * meter
-    mode = "single"
     cells = int(math.ceil(nbeats / cell))
     modes = []
     for c in range(cells):
         r = rng.random()
-        if style in ("ballad", "waltz"):
-            modes.append("chord" if r < 0.45 else ("arp" if r < 0.65 else "single"))
+        if inst_id == "Vibraphone":
+            modes.append("single")
+        elif inst_id in ("Organ", "Accordion"):
+            modes.append("chord" if r < 0.38 else "single")
+        elif inst_id == "JazzGuitar":
+            modes.append("chord" if r < 0.28 else ("arp" if r < 0.42 else "single"))
+        elif style in ("ballad", "waltz"):
+            modes.append("chord" if r < 0.32 else ("arp" if r < 0.48 else "single"))
         elif style in ("funk", "latin"):
-            modes.append("chord" if r < 0.30 else ("arp" if r < 0.45 else "single"))
+            modes.append("chord" if r < 0.18 else ("arp" if r < 0.30 else "single"))
         else:
-            modes.append("chord" if r < 0.38 else ("arp" if r < 0.55 else "single"))
+            modes.append("chord" if r < 0.24 else ("arp" if r < 0.38 else "single"))
     for i, t in enumerate(times):
         cidx = min(cells - 1, int(t // cell))
         md = modes[cidx] if cells else "single"
@@ -681,8 +710,8 @@ def keys_events(segs, inst, meta, slot, tm, style, rng, local_bpm):
         tones = chord_tones(seg)
         strong = abs(t - round(t)) < 1e-6 and (int(round(t)) % 2 == 0)
         weak_chord = abs(t - round(t)) < 1e-6 and (int(round(t)) % meter == 0)
-        if md == "chord" and (strong or weak_chord) and local_bpm <= 170:
-            # 2-3 note chord stab from chord tones around center
+        if md == "chord" and (strong or weak_chord) and local_bpm <= 160:
+            # 2 note chord stab from chord tones around center
             ordered = sorted(tones, key=lambda x: abs(x - center_lane))
             base = [ordered[0]]
             for cand in ordered[1:]:
@@ -693,9 +722,9 @@ def keys_events(segs, inst, meta, slot, tm, style, rng, local_bpm):
             if len(base) == 1 and len(ordered) > 1:
                 base = ordered[:2]
             # sometimes add the octave/root
-            if len(base) < 3 and 8 in tones and 8 not in base and rng.random() < 0.35:
+            if len(base) < 3 and 8 in tones and 8 not in base and rng.random() < 0.12:
                 base.append(8)
-            for j, lane in enumerate(sorted(set(base))[:3]):
+            for j, lane in enumerate(sorted(set(base))[:2]):
                 notes.append([t, lane, 0.7])
         elif md == "arp":
             # broken chord: two chord tones as 8ths
@@ -703,7 +732,7 @@ def keys_events(segs, inst, meta, slot, tm, style, rng, local_bpm):
             sel = [ordered[(i + k) % len(ordered)] for k in range(1)]
             lane = line.pick(seg, strong or weak_chord, weak_chord)
             notes.append([t, lane, 0.45])
-            if abs(t - round(t)) < 1e-6 and local_bpm <= 165 and t + (swing_frac or 0.5) < nbeats - 0.15:
+            if abs(t - round(t)) < 1e-6 and local_bpm <= 155 and rng.random() < 0.45 and t + (swing_frac or 0.5) < nbeats - 0.15:
                 # offbeat chord tone
                 nxt_lane = ordered[(i + 1) % len(ordered)]
                 if nxt_lane != lane:
@@ -711,7 +740,7 @@ def keys_events(segs, inst, meta, slot, tm, style, rng, local_bpm):
         else:
             lane = line.pick(seg, strong, weak_chord)
             notes.append([t, lane, 0.5])
-            if local_bpm <= 165 and strong and rng.random() < 0.25 and t + (swing_frac or 0.5) < nbeats - 0.15:
+            if local_bpm <= 150 and strong and rng.random() < 0.10 and t + (swing_frac or 0.5) < nbeats - 0.15:
                 # gentle dyad on strong beats
                 dy = [x for x in tones if abs(x - lane) >= 2]
                 if dy:
@@ -786,7 +815,7 @@ def kit_drums(style, meter, nbeats, rng, local_bpm, inst_id):
                         hits.append((P(float(b)), L["hatopen"]))  # hat pedal lane 4
                 if not fast:
                     for b in range(int(blen)):
-                        if rng.random() < 0.3:
+                        if rng.random() < 0.18:
                             hits.append((P(b + 0.5), L["snare"]))
                 if rng.random() < 0.4:
                     hits.append((P(0.0), L["kick"]))
@@ -798,24 +827,26 @@ def kit_drums(style, meter, nbeats, rng, local_bpm, inst_id):
                         hits.append((P(b + 0.0), L["kick"]))
                 if not fast:
                     for b in range(int(blen)):
-                        if rng.random() < 0.45:
+                        if rng.random() < 0.30:
                             hits.append((P(b + 0.5), L["snare"]))
         elif style in ("swing", "bebop", "ballad"):
             # ride cymbal pattern
             for b in range(int(blen)):
                 hits.append((P(float(b)), L["ride"]))
-            if not veryfast and style != "ballad":
+            if not fast and style != "ballad":
                 for b in range(int(blen)):
-                    if b % 2 == 1 or style == "bebop":
+                    if b % 2 == 1:
+                        hits.append((P(b + 0.5), L["ride"]))
+                    elif style == "bebop" and rng.random() < 0.35:
                         hits.append((P(b + 0.5), L["ride"]))
             for b in range(int(blen)):
                 if b % 2 == 1:
                     hits.append((P(float(b)), L["hat"]))  # hi-hat foot on 2 & 4
             # snare comping
             for b in range(int(blen)):
-                if not fast and rng.random() < (0.26 if style != "ballad" else 0.12):
+                if not fast and rng.random() < (0.18 if style != "ballad" else 0.08):
                     hits.append((P(b + 0.5), L["snare"]))
-                if style == "bebop" and not fast and rng.random() < 0.12:
+                if style == "bebop" and not fast and rng.random() < 0.06:
                     hits.append((P(b + 0.25), L["snare"]))
             # feather kick
             if rng.random() < 0.45:
@@ -837,7 +868,7 @@ def kit_drums(style, meter, nbeats, rng, local_bpm, inst_id):
             use8 = not fast
             for b in range(int(blen)):
                 hits.append((P(float(b)), L["hat"]))
-                if use8 and rng.random() < 0.7:
+                if use8 and rng.random() < 0.5:
                     hits.append((P(b + 0.5), L["hat"]))
             clave = [0.0, 1.5, 3.0] if bar % 2 == 0 else [1.0, 2.5]
             for c in clave:
@@ -862,7 +893,7 @@ def kit_drums(style, meter, nbeats, rng, local_bpm, inst_id):
                             hits.append((P(b + q), L["hat"]))
                 else:
                     hits.append((P(float(b)), L["hat"]))
-                    if not fast and rng.random() < 0.6:
+                    if not fast and rng.random() < 0.45:
                         hits.append((P(b + 0.5), L["hat"]))
             for b in (1, 3):
                 if b < blen:
@@ -901,13 +932,14 @@ def kit_drums(style, meter, nbeats, rng, local_bpm, inst_id):
                 else:
                     fill = [(blen - 1.0, L["snare"]), (blen - 0.75, L["snare"]),
                             (blen - 0.5, L["tomh"]), (blen - 0.25, L["tomf"])]
-            # crash on phrase start
-            if phrase_pos == 0:
-                hits.append((P(0.0), L["crash"]))
         if fill:
             for off, lane in fill:
                 if off >= 0:
                     hits.append((P(off) if abs(off * 2 - round(off * 2)) < 1e-6 else t0 + off, lane))
+        # rare crash accent at the start of every other phrase
+        if phrase_pos == 0 and bar > 0 and style != "ballad":
+            if rng.random() < (0.22 if inst_id == "Brushes" else 0.45):
+                hits.append((P(0.0), L["crash"]))
         for ht, lane in hits:
             if t0 - 1e-6 <= ht < t0 + blen - 0.02:
                 notes.append([ht, lane, 0.12])
@@ -950,51 +982,56 @@ def kit_perc(inst_id, style, meter, nbeats, rng, local_bpm):
                 pat = [(0.0, L["low"]), (1.0, L["high"]), (1.5, L["slap"]), (2.0, L["high"])]
                 pat = [(p, l) for p, l in pat if p < blen - 0.05]
             hits.extend(pat)
+            if bar % 4 == 0 and rng.random() < 0.45:
+                hits.append((0.0, L["bell"]))
             if not veryfast and bar % 4 == 3 and blen >= 2 and rng.random() < 0.55:
                 # repique fill at phrase end
                 hits.append((blen - 0.75, L["high"]))
                 hits.append((blen - 0.5, L["slap"]))
                 hits.append((blen - 0.25, L["high"]))
         elif inst_id == "Bongos":
-            if style in ("latin",) or True:
-                if fast:
-                    pat = [(0.0, L["low"]), (0.5, L["high"]), (1.0, L["high"]),
-                           (1.5, L["high"]), (2.0, L["low"]), (2.5, L["high"]),
-                           (3.0, L["high"]), (3.5, L["high"])]
-                    pat = [pat[i] for i in range(len(pat)) if i % 2 == 0 or i in (1,)][:6]
-                else:
-                    pat = [(0.0, L["low"]), (0.5, L["high"]), (1.0, L["high"]),
-                           (1.5, L["high"]), (2.0, L["low"]), (2.5, L["high"]),
-                           (3.0, L["high"]), (3.5, L["high"])]
+            if fast:
+                pat = [(0.0, L["low"]), (1.0, L["high"]), (2.0, L["low2"]),
+                       (3.0, L["high"]), (3.5, L["high2"])]
+            elif bar % 2 == 0:
+                pat = [(0.0, L["low"]), (0.75, L["high"]), (1.5, L["low2"]),
+                       (2.0, L["high"]), (2.75, L["high2"]), (3.5, L["low"])]
+            else:
+                pat = [(0.0, L["low"]), (0.5, L["high"]), (1.5, L["low2"]),
+                       (2.0, L["high"]), (2.5, L["conga_h"]), (3.0, L["low"]),
+                       (3.5, L["high2"])]
             hits.extend([(p, l) for p, l in pat if p < blen - 0.05])
             if bar % 4 == 3 and blen >= 2 and rng.random() < 0.45 and not fast:
-                hits.append((blen - 0.5, L["high2"]))
+                hits.append((blen - 0.5, L["high"]))
                 hits.append((blen - 0.25, L["low2"]))
         elif inst_id == "Cowbell":
-            # steady pulse with clave accents
+            # steady pulse with accents on other pieces
             for b in range(int(blen)):
                 hits.append((float(b), L["bell"]))
-                if not fast:
+                if not fast and rng.random() < 0.4:
                     hits.append((b + 0.5, L["low"] if (b % 2 == 0) else L["soft"]))
-            clave = [0.0, 1.5, 3.0] if bar % 2 == 0 else [1.0, 2.5]
-            for c in clave:
-                if c < blen - 0.05:
-                    hits.append((c, L["bell"]))
-                    if c + 0.0 == 0.0:
-                        hits.append((0.0, L["clave"]))
+            if bar % 2 == 0:
+                for p, l in ((1.5, L["clave"]), (3.0, L["high"])):
+                    if p < blen - 0.05:
+                        hits.append((p, l))
+            else:
+                for p, l in ((1.0, L["low"]), (2.5, L["clave"])):
+                    if p < blen - 0.05:
+                        hits.append((p, l))
         elif inst_id == "Shaker":
             for b in range(int(blen)):
                 hits.append((float(b), L["main"]))
                 if not fast:
-                    hits.append((b + 0.5, L["soft"]))
-                    if not veryfast and local_bpm <= 120 and rng.random() < 0.3:
+                    if rng.random() < 0.7:
+                        hits.append((b + 0.5, L["soft"]))
+                    if not veryfast and local_bpm <= 120 and rng.random() < 0.2:
                         hits.append((b + 0.25, L["fast"]))
             if bar % 4 == 0:
                 hits.append((0.0, L["tamb"]))
         elif inst_id == "Tambourine":
             for b in range(int(blen)):
                 hits.append((float(b), L["main"] if b % 2 == 0 else L["soft"]))
-                if not fast:
+                if not fast and rng.random() < 0.55:
                     hits.append((b + 0.5, L["shaker"]))
             if bar % 2 == 0:
                 hits.append((0.0, L["tri"]))
@@ -1064,11 +1101,11 @@ def patch_windows(notes, cStart, mStart, tm, segs, windows, is_kit, inst_id, rng
     return added
 
 
-def cap_kit_events(notes, nbeats, bpm, max_ev_per_sec=16.0):
-    dur_sec = nbeats * 60.0 / max(40.0, bpm)
-    limit = int(max_ev_per_sec * dur_sec / 2.0)
+def cap_kit_events(notes, dur_sec, max_ev_per_sec=16.0):
+    limit = int(max_ev_per_sec * max(0.0, dur_sec) / 2.0)
     if len(notes) <= limit or limit <= 0:
         return notes
+    notes = sorted(notes, key=lambda n: (n[0], n[1]))
 
     def score(n):
         t, lane, dur = n
@@ -1076,28 +1113,61 @@ def cap_kit_events(notes, nbeats, bpm, max_ev_per_sec=16.0):
         s = 0
         if lane in (1, 2, 8):
             s += 4
+        elif lane in (3, 5):
+            s += 2
         if on:
             s += 2
         if abs(t * 2 - round(t * 2)) < 1e-3:
             s += 1
-        return (s, t)
+        return s
 
-    keep = sorted(notes, key=score, reverse=True)[:limit]
-    keep.sort(key=lambda n: (n[0], n[1]))
-    return keep
+    while len(notes) > limit:
+        need = len(notes) - limit
+        scores = [score(n) for n in notes]
+        low = min(scores)
+        idx = [i for i, s in enumerate(scores) if s == low]
+        if need >= len(idx):
+            drop = set(idx)
+        else:
+            drop = set(idx[int((k + 0.5) * len(idx) / need)] for k in range(need))
+        notes = [n for i, n in enumerate(notes) if i not in drop]
+    return notes
 
 
-def cap_rate_events(notes, bpm, max_per_sec=8.5):
+def cap_rate_events(notes, sec_per_beat, max_per_sec=6.5):
     kept = []
     win = []
     for n in notes:
-        sec = n[0] * 60.0 / max(40.0, bpm)
+        sec = n[0] * sec_per_beat
         win = [w for w in win if sec - w <= 1.0]
         if len(win) >= max_per_sec:
             continue
         kept.append(n)
         win.append(sec)
     return kept
+
+
+def fill_long_gaps(notes, max_gap, is_kit, segs, cStart):
+    """Keep gaps under the 2-char delta limit of the data format."""
+    if not notes:
+        return notes
+    fixed = [notes[0]]
+    for n in notes[1:]:
+        base = fixed[-1][0]
+        gap = n[0] - base
+        if gap > max_gap:
+            steps = int(math.ceil(gap / max_gap))
+            for j in range(1, steps):
+                t = round(base + gap * j / steps, 3)
+                if is_kit:
+                    lane = 3
+                else:
+                    seg = make_seg_lookup(segs, cStart + t) if segs else None
+                    tones = chord_tones(seg) if seg else [1, 3, 5, 8]
+                    lane = tones[j % len(tones)]
+                fixed.append([t, lane, 0.1 if is_kit else 0.25])
+        fixed.append(n)
+    return fixed
 
 
 # ---------------------------------------------------------------- build solos
@@ -1126,6 +1196,7 @@ def build():
         meter = meta.get("meter") or 4
         style = style_of(meta)
         base_bpm = meta.get("bpm") or 120
+        clock_sec = 60.0 / max(30.0, float(base_bpm))
         solos[sid] = {}
         wins_by_slot = defaultdict(set)
         for ch in meta.get("chairs", {}).values():
@@ -1199,8 +1270,10 @@ def build():
                 slot_wins = sorted(wins_by_slot.get(si, ()))
                 patch_windows(out, cStart, mStart, tm, segs, slot_wins, is_kit, inst_id, rng)
                 out.sort(key=lambda n: (n[0], n[1]))
+                slot_sec = (cEnd - cStart) * clock_sec
                 if is_kit:
-                    out = cap_kit_events(out, cEnd - cStart, local_bpm, 16.0)
+                    kit_cap = 12.0 if inst_id in ("Drums", "Brushes") else 9.5
+                    out = cap_kit_events(out, slot_sec, kit_cap)
                 elif inst.get("mono") or inst_id in ("UprightBass", "ElectricBass"):
                     # trim durations so mono notes never overlap, clip at slot end
                     slen = cEnd - cStart
@@ -1212,7 +1285,21 @@ def build():
                     slen = cEnd - cStart
                     for n in out:
                         n[2] = max(0.06, min(n[2], slen - n[0] - 0.01))
-                out = cap_rate_events(out, local_bpm, 8.5)
+                out = cap_rate_events(out, clock_sec, 6.5)
+                out = fill_long_gaps(out, 12.0, is_kit, segs, cStart)
+                slen = cEnd - cStart
+                if is_kit:
+                    for n in out:
+                        n[2] = 0.1
+                elif inst.get("mono") or inst_id in ("UprightBass", "ElectricBass"):
+                    for i, n in enumerate(out):
+                        if i + 1 < len(out) and out[i + 1][0] > n[0] + 1e-6:
+                            n[2] = max(0.06, min(n[2], out[i + 1][0] - n[0] - 0.02))
+                        n[2] = max(0.06, min(n[2], slen - n[0] - 0.01))
+                else:
+                    for n in out:
+                        n[2] = max(0.06, min(n[2], slen - n[0] - 0.01))
+                out.sort(key=lambda n: (n[0], n[1]))
                 solos[sid].setdefault(inst_id, {})[str(si)] = {
                     "notes": out,
                     "style": style_use,
