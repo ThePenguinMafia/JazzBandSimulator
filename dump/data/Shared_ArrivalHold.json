@@ -1,0 +1,1 @@
+{"BusyCards":1,"CapSeconds":45,"GapSeconds":1,"Kinds":{"Chair":true,"Loading":true,"Seat":true},"KnowSeconds":10,"MaxWaitSeconds":6,"MinCardSeconds":2,"Order":["Seat","Chair","Loading"],"VotePhases":{"Idle":true,"Voting":true}}

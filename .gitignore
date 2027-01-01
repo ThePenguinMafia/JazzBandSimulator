@@ -1,0 +1,3 @@
+# Large combined copies; the per-song files in dump/data/SongData and dump/improv cover the same data.
+dump/data/Shared_Songs.json
+dump/data/Songs_call_PublicList.json
