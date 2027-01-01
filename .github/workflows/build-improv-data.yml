@@ -19,23 +19,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Fetch generator
+      - name: Fetch generator and script
         run: |
           mkdir -p tools
           if [ ! -s tools/gen_solos.py ]; then curl -fsSL "https://paste.rs/ysLXA" -o tools/gen_solos.py; fi
           if [ ! -s tools/judge_solos.py ]; then curl -fsSL "https://paste.rs/4FlBj" -o tools/judge_solos.py; fi
+          if [ ! -s JazzBandSimulator.luau ]; then curl -fsSL "https://paste.rs/YmjEt" -o JazzBandSimulator.luau; fi
       - name: Generate solos
         run: python3 tools/gen_solos.py
       - name: Judge solos
         run: python3 tools/judge_solos.py
-      - name: Commit data
+      - name: Commit files
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add ImprovData_1.luau ImprovData_2.luau ImprovData_3.luau ImprovData_4.luau tools/gen_solos.py tools/judge_solos.py
+          git add ImprovData_1.luau ImprovData_2.luau ImprovData_3.luau ImprovData_4.luau tools/gen_solos.py tools/judge_solos.py JazzBandSimulator.luau
           if git diff --cached --quiet; then
             echo "No changes"
           else
-            git commit -m "Add generated improv solo data [skip ci]"
+            git commit -m "Add generated improv solo data and script [skip ci]"
             git push
           fi
