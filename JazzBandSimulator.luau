@@ -304,6 +304,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local RAW_BASE = "https://raw.githubusercontent.com/ThePenguinMafia/JazzBandSimulator/main/"
 local IMPROV_PARTS = 4
+local DATA_TAG = "v6"
 local IMPROV_KEYS = {
 	Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D, Enum.KeyCode.F,
 	Enum.KeyCode.J, Enum.KeyCode.K, Enum.KeyCode.L, Enum.KeyCode.Semicolon,
@@ -1313,7 +1314,7 @@ local function loadImprovData()
 	if Improv.lastTry and os.clock() - Improv.lastTry < 5 then return end
 	Improv.lastTry = os.clock()
 	local cached = genv.JBS_TEMPO_DATA
-	if type(cached) == "table" and type(cached.songs) == "table" then
+	if type(cached) == "table" and cached.tag == DATA_TAG and type(cached.songs) == "table" then
 		Improv.parts = cached.songs
 		return
 	end
@@ -1324,7 +1325,7 @@ local function loadImprovData()
 		local gotAny = false
 		for i = 1, IMPROV_PARTS do
 			if not State.alive then break end
-			local url = RAW_BASE .. "ImprovData_" .. i .. ".luau"
+			local url = RAW_BASE .. "ImprovData_" .. i .. ".luau?v=" .. DATA_TAG
 			local ok, body = pcall(function() return game:HttpGet(url) end)
 			local part = nil
 			if ok and type(body) == "string" and #body > 0 then
@@ -1344,7 +1345,7 @@ local function loadImprovData()
 		if okAll and gotAny then
 			Improv.parts = songs
 			Improv.loadFails = 0
-			genv.JBS_TEMPO_DATA = { songs = songs }
+			genv.JBS_TEMPO_DATA = { tag = DATA_TAG, songs = songs }
 		else
 			Improv.loadFails = (Improv.loadFails or 0) + 1
 		end

@@ -13,8 +13,8 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/ThePenguinMafia/JazzB
   - Practice -> **Improv only** (loops the picked solo section, including seamless wraps)
   - Live band -> your solo set to **Improvised** in the Band Menu
 - **Every instrument, every song:** 159 songs x all instruments used by any chair (saxes, brass, bass, piano, e-piano, organ, guitar, vibraphone, clarinet, flute, accordion, drums, brushes, congas, bongos, cowbell, shaker, tambourine). Solos are generated for every solo slot, so live trade turns, duets and practice picks all have notes.
-- **In key and on beat:** notes use the game's own lane maps (`names`, `deg`, chord tones, chord/scale per segment), follow the song feel (swing, bebop, latin, funk, ballad, waltz, straight), use real swing offbeats on swing feels, and follow tempo maps on warped songs.
-- **Safe rates:** stays under the game's improv limits (about 8 notes/second max, chord tones on strong beats, no long rests, at least 8 notes in every window of 7.5+ beats).
+- **Free, varied solos:** every solo is built from phrases with their own pace. Slow held notes and rests, relaxed lines, quick pickups, and fast runs (triplets/16ths when the tempo allows) alternate inside the same solo, so the speed changes instead of following the tune or a steady rhythm. Note choices use the game's own lane maps (`names`, `deg`, chord tones, chord/scale per segment) and the song feel (swing, bebop, latin, funk, ballad, waltz, straight, real swing offbeats, tempo maps), but chord tones only anchor phrases: passing tones, leaps, riffs, arpeggios and runs are picked freely.
+- **Safe rates:** stays under the game's improv limits (game cap is 24 events/second; data caps around 18 events/second for drums and 9 notes/second overall), at least 8 notes in every window of 7.5+ beats, at least 2 notes in every short window of 1.2+ beats, no mono overlaps.
 
 ## UI (same TEMPO shell as Match His Tempo)
 
@@ -31,7 +31,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/ThePenguinMafia/JazzB
 | --- | --- |
 | `JazzBandSimulator.luau` | The script (load this). |
 | `ImprovData_1.luau` ... `ImprovData_4.luau` | Generated solo data (about 1.3 MB, 4 parts). The script fetches these from this repo at startup and caches them for the session. |
-| `tools/gen_solos.py` | Generator: tempo map, feel styles, melodic/bass/keys/kit patterns, window patch pass, rate cap, encoder, data writer, roundtrip check. |
+| `tools/gen_solos.py` | Generator: tempo map, feel styles, phrase-based solos with varying speed (slow holds, relaxed lines, fast runs, pickups, breaks), melodic/bass/keys/kit patterns, window patch pass, rate cap, encoder, data writer, roundtrip check. |
 | `tools/judge_solos.py` | Judge: checks every window (note count, density, event rate, gaps, chord-tone adherence, mono overlaps). |
 | `tests/logic_test.luau`, `tests/data_test.luau` | Offline Luau CLI checks for the timing logic and the data files. |
 | `.github/workflows/build-improv-data.yml` | GitHub Action: runs the generator on the repo dump and commits `ImprovData_1..4.luau`. |
@@ -52,6 +52,7 @@ The GitHub Action reruns `python3 tools/gen_solos.py` and `python3 tools/judge_s
 
 ## Test status
 
-- Generator + judge run: 159 songs, 2538 solos, 261,838 notes, 5560 windows checked, 0 missing solos, 0 notes outside a slot, 0 mono overlaps, 0 chord-tone issues flagged (63.9% chord tones on clock beats, 44.7% off-beat, bass 92.6%; travel is mostly stepwise).
-- `JazzBandSimulator.luau` parses and runs cleanly in the Luau CLI; `luau-analyze` shows no real type errors (only Roblox globals unknown outside the game).
-- **Not tested in Roblox yet:** live practice/live solo playback, server grading, audio timing. Test on the PC build with Potassium in game, first in Practice -> Improv only.
+- Generator + judge run (phrase-based solos): 159 songs, 2538 solos, 215,884 notes, 5560 windows checked, 0 missing solos, 0 notes outside a slot, 0 mono overlaps, 0 problems flagged. Chord tones: bass 92.9% on-beat / 79.4% off-beat, mono 81.6% / 74.3%, poly 88.2% / 80.5%.
+- Speed variety (note counts per 3-beat block): variation coefficient 0.56 (was 0.29); 61.6% of solos have both a fast burst and a slow/rest phase (was 8.1%); total note count is about the same (215,884 vs 218,443), so the solos are not more cluttered.
+- `JazzBandSimulator.luau` parses and runs cleanly in the Luau CLI; `tests/logic_test.luau` and `tests/data_test.luau` pass; generator output is deterministic.
+- **Not tested in Roblox yet:** the new solos' sound in game, live practice/live solo playback, server grading, audio timing. Test on the PC build with Potassium in game, first in Practice -> Improv only.
