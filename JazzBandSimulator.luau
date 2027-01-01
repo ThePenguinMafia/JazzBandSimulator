@@ -2106,6 +2106,9 @@ local function pollChart()
 				meta.fromT = entry.Late.T
 			end
 		end
+		if meta.fromT == nil and type(run.Loop) == "table" and type(run.Loop.FromT) == "number" then
+			meta.fromT = run.Loop.FromT
+		end
 		local judged = meta.startTime
 			and (workspace:GetServerTimeNow() - meta.startTime + leadNow() - audioOffsetNow()) or nil
 		local song = State.modules.Songs and State.modules.Songs.ById and meta.songId
