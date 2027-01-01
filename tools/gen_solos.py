@@ -1137,245 +1137,545 @@ def _kit_segments(total_bars, nbeats, rng, weights, style):
     return segs
 
 
+KIT_SOLO_PRIO = {1: 6, 2: 6, 3: 2, 4: 3, 5: 2, 6: 4, 7: 4, 8: 7}
+
+KIT_SOLO_W = {
+    "swing":    {"ride": 0.18, "sync": 0.11, "toms": 0.12, "roll": 0.11, "flurry": 0.08, "stop": 0.17, "space": 0.23},
+    "bebop":    {"ride": 0.11, "sync": 0.10, "toms": 0.14, "roll": 0.13, "flurry": 0.12, "stop": 0.17, "space": 0.23},
+    "straight": {"ride": 0.00, "sync": 0.25, "toms": 0.11, "roll": 0.11, "flurry": 0.11, "stop": 0.21, "space": 0.21},
+    "latin":    {"ride": 0.00, "sync": 0.27, "toms": 0.12, "roll": 0.10, "flurry": 0.11, "stop": 0.19, "space": 0.21},
+    "funk":     {"ride": 0.00, "sync": 0.28, "toms": 0.11, "roll": 0.09, "flurry": 0.11, "stop": 0.20, "space": 0.21},
+    "ballad":   {"ride": 0.24, "sync": 0.05, "toms": 0.10, "roll": 0.10, "flurry": 0.02, "stop": 0.18, "space": 0.31},
+    "waltz":    {"ride": 0.18, "sync": 0.07, "toms": 0.13, "roll": 0.12, "flurry": 0.06, "stop": 0.18, "space": 0.26},
+}
+
+BRUSH_SOLO_W = {
+    "ballad": {"ride": 0.30, "sync": 0.03, "toms": 0.08, "roll": 0.12, "flurry": 0.02, "stop": 0.16, "space": 0.29},
+    "waltz":  {"ride": 0.26, "sync": 0.05, "toms": 0.12, "roll": 0.14, "flurry": 0.03, "stop": 0.16, "space": 0.24},
+}
+
+
 def kit_drums(style, meter, nbeats, rng, local_bpm, inst_id):
+    """Drum kit solo: phrases of motifs, tom cascades, rolls, breaks and crashes."""
     L = KIT_LANES.get(inst_id, KIT_LANES["Drums"])
+    is_brush = inst_id == "Brushes"
     notes = []
+    if nbeats is None or nbeats < 0.6:
+        return notes
     spb = 60.0 / max(1.0, local_bpm)
     swing = 0.62 if style in ("swing", "bebop", "ballad", "waltz") else 0.0
-    total_bars = int(math.ceil(nbeats / meter - 1e-9))
+    K, SN, HAT, OPEN, RD, TH, TF, CR = 1, 2, 3, 4, 5, 6, 7, 8
+    # Brushes: lane 2 is a tap, lane 3 is a sweep, lane 4 is the hat pedal.
 
     def sw(t):
         if swing and abs(t * 2 - round(t * 2)) < 1e-6:
             return swing_pos(t, swing)
         return t
 
-    def add(t, lane, jitter=0.0):
-        if t < -1e-6 or t >= nbeats - 0.02:
-            return
-        if jitter:
-            t = max(0.0, min(nbeats - 0.02, t + jitter * rng.uniform(-1, 1)))
-        for n in notes:
-            if abs(n[0] - t) < 0.025 and n[1] == lane:
-                return
-        notes.append([t, lane, 0.12])
+    def can(u):
+        return u * spb >= 0.085 - 1e-9
 
-    def make_fill(t0, blen, fill_len):
-        cap = min(fill_len, blen - 0.08)
-        if cap < 0.35:
-            return []
-        opts = []
-        if 0.25 * spb >= 0.085 and cap >= 0.8:
-            opts.append(0.25)
-        if (1.0 / 3.0) * spb >= 0.085:
-            opts.append(1.0 / 3.0)
-        opts.append(0.5)
-        unit = rng.choice(opts)
-        k = max(2, min(9, int(cap / unit)))
-        if k * unit > cap + 1e-6:
-            k = max(2, int(cap / unit))
-        start = t0 + blen - k * unit
-        seq = []
-        for i in range(k):
-            r = i / float(max(1, k - 1))
-            if r < 0.34:
-                ln = L["snare"]
-            elif r < 0.67:
-                ln = L["tomh"]
-            else:
-                ln = L["tomf"]
-            if rng.random() < 0.2:
-                ln = rng.choice((L["snare"], L["tomh"], L["tomf"]))
-            seq.append(ln)
-        if rng.random() < 0.5:
-            seq = seq[::-1]
-        return [(start + i * unit, seq[i], 0.0) for i in range(k)]
+    fine = 1.0
+    for u in (1.0 / 6.0, 0.25, 1.0 / 3.0, 0.5, 1.0):
+        if can(u):
+            fine = u
+            break
+    mid = 1.0
+    for u in (0.25, 1.0 / 3.0, 0.5, 1.0):
+        if can(u):
+            mid = u
+            break
 
-    if style in ("ballad", "waltz"):
-        weights = {"groove": 0.52, "busy": 0.10, "sparse": 0.30, "fillbreak": 0.08}
-    elif style in ("latin", "funk", "straight"):
-        weights = {"groove": 0.46, "busy": 0.28, "sparse": 0.16, "fillbreak": 0.10}
+    heat = max(0.0, min(1.0, (local_bpm - 80.0) / 140.0))
+    style_heat = {"swing": 0.55, "bebop": 0.80, "straight": 0.90, "latin": 0.75,
+                  "funk": 0.80, "ballad": 0.30, "waltz": 0.45}.get(style, 0.60)
+    energy = max(0.0, min(1.0, 0.6 * style_heat + 0.4 * heat))
+
+    if is_brush:
+        w = dict(BRUSH_SOLO_W.get(style, KIT_SOLO_W.get(style, KIT_SOLO_W["straight"])))
     else:
-        weights = {"groove": 0.50, "busy": 0.25, "sparse": 0.17, "fillbreak": 0.08}
-    if inst_id == "Brushes":
-        weights = {"groove": 0.48, "busy": 0.16, "sparse": 0.26, "fillbreak": 0.10}
-    segs = _kit_segments(total_bars, nbeats, rng, weights, style)
+        w = dict(KIT_SOLO_W.get(style, KIT_SOLO_W["straight"]))
+    for k in ("roll", "toms", "flurry"):
+        if k in w:
+            w[k] *= 0.60 + 0.60 * energy
+    if "space" in w:
+        w["space"] *= 1.25 - 0.60 * energy
+    if nbeats < 8:
+        w["space"] = 0.0
+        if "roll" in w:
+            w["roll"] *= 0.7
 
-    for bi, span, mode in segs:
-        for kk in range(span):
-            bar_i = bi + kk
-            if bar_i >= total_bars:
+    events = []
+    min_gap_beats = 0.075 / spb
+
+    def put(t, lane):
+        if t < -1e-6 or t >= nbeats - 0.02:
+            return False
+        if t < 0:
+            t = 0.0
+        lane = int(lane)
+        same_n = 0
+        drop = []
+        for e in events:
+            dt = abs(e[0] - t)
+            if dt <= 0.012:
+                if e[1] == lane:
+                    return False
+                same_n += 1
+            elif dt < min_gap_beats:
+                if KIT_SOLO_PRIO.get(lane, 0) > KIT_SOLO_PRIO.get(e[1], 0):
+                    drop.append(e)
+                else:
+                    return False
+        if same_n >= 3:
+            return False
+        for e in drop:
+            events.remove(e)
+        events.append([t, lane])
+        return True
+
+    def comp_beat(d):
+        if swing:
+            opts = [0.5, 1.5, 2.5, 3.5]
+            if can(1.0 / 3.0):
+                opts += [1.0 / 3.0, 2.0 / 3.0, 4.0 / 3.0, 5.0 / 3.0]
+        else:
+            opts = [0.5, 1.5, 2.5, 3.5]
+            if can(0.25):
+                opts += [0.25, 0.75, 1.25, 1.75, 2.25, 2.75, 3.25, 3.75]
+            if can(1.0 / 3.0):
+                opts += [1.0 / 3.0, 2.0 / 3.0, 4.0 / 3.0, 5.0 / 3.0]
+        opts = [o for o in opts if o < d - 0.08]
+        return rng.choice(opts) if opts else None
+
+    def b_ride(d):
+        ev = []
+        beats = int(math.ceil(d - 1e-6))
+        if is_brush:
+            for b in range(beats):
+                if b >= d - 0.05:
+                    break
+                ev.append((b, HAT))
+                if b + 0.5 < d - 0.04 and rng.random() < (0.45 if style == "ballad" else 0.65):
+                    ev.append((b + 0.5, HAT))
+                if style == "ballad":
+                    if b % 2 == 1 and rng.random() < 0.55:
+                        ev.append((b, SN))
+                elif b % 2 == 1:
+                    ev.append((b, SN))
+            if rng.random() < 0.3:
+                ev.append((0, RD))
+            if rng.random() < 0.45:
+                ev.append((0, K))
+            for _ in range(rng.randint(1, 2)):
+                o = comp_beat(d)
+                if o is not None:
+                    ev.append((o, rng.choice((SN, SN, TH, TF))))
+            return ev
+        for b in range(beats):
+            if b >= d - 0.05:
                 break
-            t0 = bar_i * meter
-            blen = min(meter, nbeats - t0)
-            if blen <= 0.05:
-                continue
-            hits = []
-            if inst_id == "Brushes":
-                sweep, tap, pedal, kick, crash = L["hat"], L["snare"], L["hatopen"], L["kick"], L["crash"]
-                if style in ("swing", "bebop", "ballad", "waltz"):
-                    if mode == "sparse":
-                        for b in range(int(blen)):
-                            if b % 2 == 0:
-                                hits.append((t0 + b, sweep, 0.0))
-                        for b in ((1, 3) if meter >= 4 else (1,)):
-                            if b < blen:
-                                hits.append((t0 + b, tap, 0.0))
-                        if rng.random() < 0.4:
-                            hits.append((t0, kick, 0.0))
-                    else:
-                        busy = mode == "busy"
-                        for b in range(int(blen)):
-                            hits.append((t0 + b, sweep, 0.0))
-                            if busy and b + 0.5 < blen - 0.04 and rng.random() < 0.4:
-                                hits.append((t0 + sw(b + 0.5), sweep, 0.0))
-                        for b in ((1, 3) if meter >= 4 else (1,)):
-                            if b < blen:
-                                hits.append((t0 + b, tap, 0.0))
-                                hits.append((t0 + b, pedal, 0.0))
-                        if busy:
-                            for b in range(int(blen)):
-                                if b + 0.5 < blen - 0.05 and rng.random() < 0.30:
-                                    hits.append((t0 + sw(b + 0.5), tap, 0.01))
-                        if rng.random() < (0.6 if busy else 0.35):
-                            hits.append((t0, kick, 0.0))
-                else:
-                    if mode == "sparse":
-                        for b in range(int(blen)):
-                            hits.append((t0 + b, sweep if b % 2 == 0 else tap, 0.0))
-                    else:
-                        for b in range(int(blen)):
-                            hits.append((t0 + b, sweep if b % 2 == 0 else tap, 0.0))
-                            if b + 0.5 < blen - 0.03 and rng.random() < (0.75 if mode == "busy" else 0.45):
-                                hits.append((t0 + sw(b + 0.5), tap if b % 2 == 0 else sweep, 0.01))
-                        if rng.random() < 0.5:
-                            hits.append((t0, kick, 0.0))
-            elif inst_id == "Drums" and style in ("swing", "bebop", "ballad", "waltz"):
-                ride, hat, snare, kick = L["ride"], L["hat"], L["snare"], L["kick"]
-                if mode == "sparse":
-                    for b in range(int(blen)):
-                        if b % 2 == 0:
-                            hits.append((t0 + b, ride, 0.0))
-                    for b in ((1, 3) if meter >= 4 else (1,)):
-                        if b < blen:
-                            hits.append((t0 + b, hat, 0.0))
-                    if rng.random() < 0.5:
-                        hits.append((t0, kick, 0.0))
-                else:
-                    busy = mode == "busy"
-                    for b in range(int(blen)):
-                        hits.append((t0 + b, ride, 0.0))
-                        if b + 0.5 < blen - 0.02:
-                            p_off = 0.72 if busy else (0.45 if style != "ballad" else 0.25)
-                            if (b % 2 == 1) or rng.random() < p_off:
-                                hits.append((t0 + sw(b + 0.5), ride, 0.0))
-                    for b in ((1, 3) if meter >= 4 else (1,)):
-                        if b < blen:
-                            hits.append((t0 + b, hat, 0.0))
-                    p_sn = 0.35 if busy else (0.12 if style != "ballad" else 0.06)
-                    if style == "bebop":
-                        p_sn += 0.12
-                    for b in range(int(blen)):
-                        if b + 0.5 < blen - 0.05 and rng.random() < p_sn:
-                            hits.append((t0 + sw(b + 0.5), snare, 0.012))
-                        if busy and rng.random() < 0.22 and b + 1.0 / 3.0 < blen - 0.05:
-                            hits.append((t0 + b + 1.0 / 3.0, snare, 0.012))
-                        if busy and rng.random() < 0.12 and b + 0.25 < blen - 0.05 and 0.25 * spb >= 0.08:
-                            hits.append((t0 + b + 0.25, snare, 0.012))
-                    if rng.random() < (0.7 if busy else 0.4):
-                        hits.append((t0, kick, 0.0))
-                    if rng.random() < (0.4 if busy else 0.2) and blen > 2:
-                        hits.append((t0 + 2.0, kick, 0.0))
-                    if busy and rng.random() < 0.3 and blen > 3.5:
-                        hits.append((t0 + 3.5, kick, 0.0))
-            elif inst_id == "Drums":
-                hat, snare, kick, openh = L["hat"], L["snare"], L["kick"], L["hatopen"]
-                use16 = (0.25 * spb >= 0.095) and style == "funk" and local_bpm <= 140 and mode != "sparse"
-                if mode == "sparse":
-                    for b in range(int(blen)):
-                        if b % 2 == 0:
-                            hits.append((t0 + b, hat, 0.0))
-                else:
-                    for b in range(int(blen)):
-                        hits.append((t0 + b, hat, 0.0))
-                        if b + 0.5 < blen - 0.03:
-                            p8 = 0.82 if style in ("latin", "straight") else 0.65
-                            if mode == "busy":
-                                p8 = 0.95
-                            if rng.random() < p8:
-                                hits.append((t0 + sw(b + 0.5), hat, 0.008))
-                        if use16 and b + 0.75 < blen - 0.03:
-                            for q in (0.25, 0.75):
-                                if rng.random() < (0.75 if mode == "busy" else 0.45):
-                                    hits.append((t0 + b + q, hat, 0.008))
-                if style == "latin":
-                    clave = [0.0, 1.5, 3.0] if bar_i % 2 == 0 else [1.0, 2.5]
-                    if mode == "sparse":
-                        clave = clave[:2]
-                    for c in clave:
-                        if c < blen - 0.05:
-                            hits.append((t0 + c, snare, 0.012))
-                    if mode == "busy" and rng.random() < 0.4 and 2.0 < blen - 0.1:
-                        hits.append((t0 + 2.0, snare, 0.012))
-                else:
-                    if mode != "sparse":
-                        for b in (1, 3):
-                            if b < blen:
-                                hits.append((t0 + b, snare, 0.01))
-                        if mode == "busy":
-                            for _ in range(rng.randint(1, 2)):
-                                b = rng.randrange(0, max(1, int(blen)))
-                                off = rng.choice((0.25, 0.5, 0.75))
-                                if b + off < blen - 0.05:
-                                    hits.append((t0 + sw(b + off), snare, 0.012))
-                if style == "funk":
-                    kv = rng.choice(((0.0, 2.0), (0.0, 1.5, 2.5), (0.0, 2.25), (0.0, 1.75, 2.75), (0.0, 2.5, 3.5)))
-                elif style == "latin":
-                    kv = rng.choice(((0.0, 2.5), (0.0, 1.5), (0.0, 2.0, 3.0), (0.0, 2.5)))
-                else:
-                    kv = rng.choice(((0.0, 2.0), (0.0, 2.5), (0.0, 2.0, 3.5), (0.0,)))
-                if mode == "sparse":
-                    kv = (0.0,)
-                for kx in kv:
-                    if kx < blen - 0.05:
-                        hits.append((t0 + kx, kick, 0.0))
-                if mode == "busy" and rng.random() < 0.35 and 3.0 < blen - 0.05:
-                    hits.append((t0 + 3.0, openh, 0.0))
+            ev.append((b, RD))
+            if meter == 3:
+                if b % 3 == 1 and b + 0.5 < d - 0.04:
+                    ev.append((b + 0.5, RD))
+                if b % 3 == 2:
+                    ev.append((b, HAT))
             else:
-                # Drums in non-swing styles has its own branch above; nothing here
-                pass
+                if b % 2 == 1 and b + 0.5 < d - 0.04:
+                    ev.append((b + 0.5, RD))
+                if b % 2 == 1:
+                    ev.append((b, HAT))
+        if rng.random() < (0.65 if energy > 0.4 else 0.45):
+            ev.append((0, K))
+        if d >= 2 and rng.random() < 0.35:
+            kb = rng.choice((1.5, 2.5)) if meter != 3 else 1.5
+            if kb < d - 0.1:
+                ev.append((kb, K))
+        for _ in range(rng.randint(1, 2) + (1 if energy > 0.55 else 0)):
+            o = comp_beat(d)
+            if o is not None:
+                ev.append((o, rng.choice((SN, SN, SN, TH, TF))))
+        if rng.random() < 0.22:
+            ev.append((0, CR))
+        if energy > 0.35 and d >= 3 and rng.random() < 0.25 + 0.35 * energy:
+            u = mid if rng.random() < 0.5 else fine
+            k = min(4, int(1.0 / u + 1e-6))
+            seq = (SN, TH, TF, K)
+            for i in range(k):
+                tt = d - k * u + i * u
+                if tt < d - 0.02:
+                    ev.append((tt, seq[i % 4]))
+        return ev
 
-            # fills / breaks
-            do_fill = False
-            fill_len = 0.0
-            if mode == "fillbreak" and bar_i > 0:
-                do_fill = rng.random() < 0.85
-                fill_len = rng.choice((1.0, 1.5, 2.0))
-                if rng.random() < 0.4 and 1.0 < blen - 0.1:
-                    hits = [h for h in hits if h[0] >= t0 + 1.0 or h[0] < t0 - 1e-6]
-            elif mode == "busy" and bar_i > 0 and rng.random() < 0.5:
-                do_fill = True
-                fill_len = rng.choice((0.5, 1.0, 1.5))
-            elif mode == "groove" and bar_i == total_bars - 1 and total_bars > 1 and rng.random() < 0.4:
-                do_fill = True
-                fill_len = rng.choice((1.0, 1.5))
-            elif mode == "sparse" and bar_i > 0 and rng.random() < 0.25:
-                do_fill = True
-                fill_len = 0.75
-            if do_fill:
-                fh = make_fill(t0, blen, fill_len)
-                if len(fh) >= 2:
-                    fstart = min(h[0] for h in fh)
-                    hits = [h for h in hits if h[0] < fstart - 0.02]
-                    hits.extend(fh)
-            # crash accents
-            if bar_i > 0 and style != "ballad" and rng.random() < (0.32 if mode in ("busy", "fillbreak") else 0.12):
-                hits.append((t0, L["crash"], 0.0))
-            elif bar_i == 0 and style != "ballad" and rng.random() < 0.35:
-                hits.append((t0, L["crash"], 0.0))
+    def b_roll(d):
+        ev = []
+        u = fine
+        if u >= 0.49:
+            steps = max(2, int(math.floor(d / u + 1e-6)))
+            for i in range(steps):
+                t = i * u
+                if t >= d - 0.02:
+                    break
+                ln = SN if (t < d * 0.5 or i % 2 == 1) else TH
+                ev.append((t, ln))
+            if steps >= 2 and (steps - 1) * u < d - 0.02:
+                ev.append(((steps - 1) * u, TF))
+            return ev
+        steps = int(math.floor(d / u + 1e-6))
+        for i in range(steps):
+            t = i * u
+            if t >= d - 0.02:
+                break
+            frac = t / max(d, 1e-6)
+            if u <= 0.2501 and frac < 0.45 and i % 2 == 1:
+                continue
+            if frac < 0.58:
+                ln = SN
+            elif frac < 0.8:
+                ln = TH if i % 2 == 0 else SN
+            else:
+                ln = TF if i % 2 == 0 else TH
+            ev.append((t, ln))
+        if rng.random() < 0.35 and d >= 1.5:
+            ev.append((max(0.0, d - u), K))
+        return ev
 
-            for ht, lane, jit in hits:
-                add(ht, lane, jit)
-    return notes
+    def b_toms(d):
+        ev = []
+        u = fine if rng.random() < 0.35 + 0.50 * energy else mid
+        pats = [
+            [SN, TH, TH, TF],
+            [SN, SN, TH, TH, TF, TF],
+            [TH, TH, TF, TF, K, K],
+            [SN, TH, TF, K],
+            [TH, TF, SN, SN, K],
+            [SN, TH, SN, TF, TH, TF],
+            [TH, TF, TH, TF, K],
+            [SN, TH, TF, TH, TF, K],
+            [TH, TF, TF, SN, K],
+        ]
+        pat = rng.choice(pats)
+        steps = int(math.floor(d / u + 1e-6))
+        for i in range(steps):
+            t = i * u
+            if t >= d - 0.02:
+                break
+            ev.append((t, pat[i % len(pat)]))
+        if rng.random() < 0.4:
+            ev.append((0, K))
+        return ev
+
+    def b_sync(d):
+        ev = []
+        u = mid
+        if u <= 0.2501:
+            cells = [
+                [(0, K), (2, SN), (3, K), (5, SN)],
+                [(0, K), (3, SN), (4, K), (6, SN)],
+                [(0, K), (1, SN), (4, SN), (6, K)],
+                [(0, K), (2, K), (3, SN), (5, K)],
+                [(0, K), (3, K), (6, SN), (7, SN)],
+                [(0, K), (2, SN), (4, K), (5, SN)],
+                [(0, K), (1, SN), (3, SN), (4, K)],
+                [(0, K), (2, SN), (5, SN)],
+            ]
+            span = 8 * u
+        elif u <= 0.3334:
+            cells = [
+                [(0, K), (2, SN), (3, K), (5, SN)],
+                [(0, K), (1, SN), (3, K)],
+                [(0, K), (1, K), (3, SN), (4, SN)],
+                [(0, K), (2, SN), (5, K)],
+                [(0, K), (1, SN), (2, SN), (4, K)],
+                [(0, K), (2, K), (4, SN)],
+                [(0, SN), (1, K), (3, SN), (5, K)],
+            ]
+            span = 6 * u
+        else:
+            cells = [
+                [(0, K), (1, SN), (2, K)],
+                [(0, K), (1, SN), (2, SN), (3, K)],
+                [(0, K), (2, SN), (3, SN)],
+                [(0, K), (1, K), (2, SN)],
+                [(0, K), (2, K), (3, SN)],
+            ]
+            span = 4 * u
+        cell = rng.choice(cells)
+        max_i = max(i for i, _ in cell)
+        nblocks = max(1, int(math.floor((d + 1e-6) / span)))
+        for blk in range(nblocks):
+            base = blk * span
+            for i, ln in cell:
+                t = base + i * u
+                if t >= d - 0.02:
+                    continue
+                ln2 = ln
+                if blk > 0 and ln == SN and rng.random() < 0.22:
+                    ln2 = rng.choice((TH, TF, SN))
+                if blk == nblocks - 1 and ln == SN and i >= max_i - 1:
+                    r = rng.random()
+                    if r < 0.35:
+                        ln2 = TF
+                    elif r < 0.55:
+                        ln2 = TH
+                ev.append((t, ln2))
+            if not is_brush:
+                if style == "funk" and rng.random() < 0.5:
+                    ev.append((base + span - 0.5, OPEN))
+                elif style == "latin" and rng.random() < 0.35:
+                    ev.append((base + span - 0.5, OPEN))
+                elif style == "straight" and rng.random() < 0.35:
+                    ev.append((base + span - 0.5, RD))
+        done = nblocks * span
+        rem = d - done
+        if rem >= 0.5:
+            v = fine if rem >= fine * 2 else mid
+            cnt = max(1, int(math.floor(rem / v + 1e-6)))
+            lanes = (SN, SN, TH, TF, K)
+            for j in range(cnt):
+                t = done + j * v
+                if t >= d - 0.02:
+                    break
+                ev.append((t, lanes[j % len(lanes)]))
+        return ev
+
+    def b_stop(d):
+        ev = [(0, CR), (0, K)]
+        if rng.random() < 0.4:
+            ev.append((0, SN))
+        if d >= 2 and rng.random() < 0.35:
+            t = rng.choice((1.0, d / 2.0))
+            if 0.4 < t < d - 0.4:
+                ev.append((t, rng.choice((SN, TH, TF, K))))
+        if style == "ballad" and rng.random() < 0.5:
+            for t, ln in ((d - 1.0, SN), (d - 0.5, TF)):
+                if t >= 0.2:
+                    ev.append((t, ln))
+            return ev
+        pu = fine if (can(fine) and rng.random() < 0.7) else mid
+        n = 2 if rng.random() < 0.65 else 3
+        while n > 1 and n * pu > max(0.4, d - 0.8):
+            n -= 1
+        pat = rng.choice(([SN, SN], [SN, TF], [TH, TF], [SN, SN, TF], [SN, TH, TF], [TH, TH, TF]))
+        start = d - n * pu
+        for i in range(n):
+            t = start + i * pu
+            if 0.05 <= t < d - 0.02:
+                ev.append((t, pat[i % len(pat)]))
+        return ev
+
+    def b_flurry(d):
+        ev = []
+        u = fine if (rng.random() < 0.5 + 0.4 * energy or not can(mid)) else mid
+        pats = [
+            [SN, TH, SN, TH, K, K],
+            [SN, TH, TF, K],
+            [TH, TF, SN, SN, K],
+            [SN, SN, TH, TH, TF, TF],
+            [SN, TH, SN, TF, TH, TF, K],
+            [TH, TF, TH, TF, SN, K],
+            [SN, TH, TF, TH, TF, K, K],
+            [SN, SN, TH, TF, K],
+        ]
+        pat = rng.choice(pats)
+        steps = int(math.floor(d / u + 1e-6))
+        for i in range(steps):
+            t = i * u
+            if t >= d - 0.02:
+                break
+            ev.append((t, pat[i % len(pat)]))
+        if rng.random() < 0.5:
+            ev.append((0, K))
+        return ev
+
+    def b_space(d):
+        ev = []
+        if is_brush:
+            ev.append((0, HAT))
+            if d >= 1.5 and rng.random() < 0.5:
+                ev.append((rng.choice((0.5, 1.0)), rng.choice((HAT, SN))))
+            elif d >= 0.9 and rng.random() < 0.55:
+                ev.append((max(0.2, d - (0.5 if d >= 1.5 else mid)), rng.choice((SN, TF))))
+        else:
+            ev.append((0, rng.choice((K, SN, K))))
+            if d >= 1.5 and rng.random() < 0.5:
+                ev.append((rng.choice((0.5, 1.0)), rng.choice((HAT, RD, SN, TF, K))))
+            elif d >= 0.9 and rng.random() < 0.55:
+                ev.append((max(0.2, d - (0.5 if d >= 1.5 else mid)), rng.choice((SN, TF, K))))
+        return ev
+
+    handlers = {"ride": b_ride, "roll": b_roll, "toms": b_toms, "sync": b_sync,
+                "flurry": b_flurry, "stop": b_stop, "space": b_space}
+
+    def pick_dur(ptype):
+        if ptype == "ride":
+            d = meter * rng.choice((1, 1, 2))
+        elif ptype == "sync":
+            d = 2 if meter >= 4 else 3
+        elif ptype == "stop":
+            d = meter if meter <= 4 else 2
+            if meter == 4 and rng.random() < 0.6:
+                d = 2
+        elif ptype == "roll":
+            d = rng.choice((1, 1, 2))
+        elif ptype == "toms":
+            d = rng.choice((1, 1, 2, 3 if meter == 3 else 1))
+        elif ptype == "flurry":
+            d = rng.choice((1, 1, 2))
+        else:
+            d = rng.choice((1, 2, 2))
+        return float(d)
+
+    def plan(weights):
+        eps = []
+        t = 0.0
+        prev = None
+        run = 0
+        dense_run = 0
+        busy_run = 0
+        dense_set = ("roll", "toms", "flurry")
+        busy_set = dense_set + ("sync",)
+        guard = 0
+        while t < nbeats - 1e-6 and guard < 600:
+            guard += 1
+            rem = nbeats - t
+            if rem <= 1.3:
+                ptype = "flurry" if "flurry" in weights else ("toms" if "toms" in weights else next(iter(weights)))
+                d = rem
+            else:
+                pool = dict(weights)
+                if not eps:
+                    pool["space"] = 0.0
+                if prev in ("space", "stop"):
+                    pool["space"] = 0.0
+                if run >= 2 and prev in pool:
+                    pool[prev] = 0.0
+                if dense_run >= 2:
+                    for k in dense_set:
+                        if k in pool:
+                            pool[k] = 0.0
+                elif dense_run == 1:
+                    for k in dense_set:
+                        if k in pool:
+                            pool[k] *= 0.45
+                    if "stop" in pool:
+                        pool["stop"] *= 1.15
+                    if "space" in pool:
+                        pool["space"] *= 1.20
+                if busy_run >= 2:
+                    for k in busy_set:
+                        if k in pool:
+                            pool[k] = 0.0
+                elif busy_run == 1:
+                    for k in busy_set:
+                        if k in pool:
+                            pool[k] *= 0.55
+                    if "stop" in pool:
+                        pool["stop"] *= 1.25
+                    if "space" in pool:
+                        pool["space"] *= 1.25
+                tot = sum(max(0.0, v) for v in pool.values())
+                if tot <= 0:
+                    pool = dict(weights)
+                    tot = sum(pool.values())
+                r = rng.random() * tot
+                acc = 0.0
+                ptype = max(pool, key=lambda k: pool[k])
+                for k, v in pool.items():
+                    acc += v
+                    if r <= acc:
+                        ptype = k
+                        break
+                d = pick_dur(ptype)
+                if d > rem:
+                    d = rem
+                if 0 < rem - d < 0.75 and d >= 1.0:
+                    d = rem
+            if d <= 0.05:
+                break
+            eps.append([t, d, ptype])
+            t += d
+            dense_run = dense_run + 1 if ptype in dense_set else 0
+            busy_run = busy_run + 1 if ptype in busy_set else 0
+            if ptype == prev:
+                run += 1
+            else:
+                prev, run = ptype, 1
+        return eps
+
+    def missing_types(eps):
+        types = set(e[2] for e in eps)
+        miss = []
+        if nbeats >= 2 * meter:
+            if not (types & {"roll", "flurry"}):
+                miss.append("roll")
+            if "toms" not in types:
+                miss.append("toms")
+            if "stop" not in types:
+                miss.append("stop")
+            if not (types & {"ride", "sync"}):
+                miss.append("sync")
+            if nbeats >= 4 * meter and "flurry" not in types:
+                miss.append("flurry")
+        return [m for m in miss if w.get(m, 0) > 0]
+
+    wcur = dict(w)
+    eps = []
+    for _ in range(14):
+        eps = plan(wcur)
+        miss = missing_types(eps)
+        if not miss:
+            break
+        for m in miss:
+            wcur[m] = max(0.04, wcur.get(m, 0.0)) * 4.0
+    if eps and eps[-1][2] in ("space", "ride") and len(eps) >= 2 and nbeats >= 2 * meter:
+        eps[-1][2] = "flurry"
+
+    for start, d, ptype in eps:
+        ev = handlers[ptype](d)
+        if not ev:
+            ev = [(0.0, TF if ptype != "space" else SN)]
+        if start > 0.01 and ptype in ("sync", "toms", "flurry", "roll"):
+            r = rng.random()
+            if is_brush:
+                if r < 0.10:
+                    ev.append((0.0, CR))
+                elif r < 0.24 and style in ("ballad", "waltz"):
+                    ev.append((0.0, RD))
+            else:
+                if r < 0.10:
+                    ev.append((0.0, CR))
+                elif r < 0.30:
+                    ev.append((0.0, OPEN if style in ("funk", "latin", "straight") else RD))
+        for rel, lane in ev:
+            tt = start + rel
+            if tt >= nbeats - 0.03:
+                continue
+            if tt < 0:
+                tt = 0.0
+            put(sw(tt), lane)
+    put(0.0, CR)
+    put(0.0, K)
+    if nbeats >= 2.0:
+        tb = math.floor(nbeats - 1.0 + 1e-6)
+        put(tb, CR)
+        put(tb, K)
+        if style in ("straight", "funk", "latin") and rng.random() < 0.5:
+            put(tb, SN)
+    crash_gap = max(3.0, float(meter) * 2.0)
+    last_crash = -99.0
+    drop_ids = set()
+    for e in sorted(events, key=lambda e: (e[0], e[1])):
+        if e[1] == CR:
+            if e[0] - last_crash < crash_gap - 1e-6:
+                drop_ids.add(id(e))
+            else:
+                last_crash = e[0]
+    if drop_ids:
+        events = [e for e in events if id(e) not in drop_ids]
+    events.sort(key=lambda e: (e[0], e[1]))
+    return [[round(t, 4), lane, 0.1] for t, lane in events]
 
 
 def kit_perc(inst_id, style, meter, nbeats, rng, local_bpm):
@@ -1802,7 +2102,7 @@ def build():
                 out.sort(key=lambda n: (n[0], n[1]))
                 slot_sec = (cEnd - cStart) * clock_sec
                 if is_kit:
-                    kit_cap = 18.0 if inst_id in ("Drums", "Brushes") else 14.0
+                    kit_cap = 24.0 if inst_id in ("Drums", "Brushes") else 14.0
                     out = cap_kit_events(out, slot_sec, kit_cap)
                 slen = cEnd - cStart
                 is_mono = (not is_kit) and (inst.get("mono") or inst_id in ("UprightBass", "ElectricBass"))
@@ -1811,7 +2111,7 @@ def build():
                 else:
                     for n in out:
                         n[2] = max(0.06, min(n[2], slen - n[0] - 0.01))
-                out = cap_rate_events(out, clock_sec, 9.0)
+                out = cap_rate_events(out, clock_sec, 11.8 if inst_id in ("Drums", "Brushes") else 9.0)
                 out = fill_long_gaps(out, 12.0, is_kit, segs, cStart)
                 if is_kit:
                     for n in out:

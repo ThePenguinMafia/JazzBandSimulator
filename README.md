@@ -14,7 +14,8 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/ThePenguinMafia/JazzB
   - Live band -> your solo set to **Improvised** in the Band Menu
 - **Every instrument, every song:** 159 songs x all instruments used by any chair (saxes, brass, bass, piano, e-piano, organ, guitar, vibraphone, clarinet, flute, accordion, drums, brushes, congas, bongos, cowbell, shaker, tambourine). Solos are generated for every solo slot, so live trade turns, duets and practice picks all have notes.
 - **Free, varied solos:** every solo is built from phrases with their own pace. Slow held notes and rests, relaxed lines, quick pickups, and fast runs (triplets/16ths when the tempo allows) alternate inside the same solo, so the speed changes instead of following the tune or a steady rhythm. Note choices use the game's own lane maps (`names`, `deg`, chord tones, chord/scale per segment) and the song feel (swing, bebop, latin, funk, ballad, waltz, straight, real swing offbeats, tempo maps), but chord tones only anchor phrases: passing tones, leaps, riffs, arpeggios and runs are picked freely.
-- **Safe rates:** stays under the game's improv limits (game cap is 24 events/second; data caps around 18 events/second for drums and 9 notes/second overall), at least 8 notes in every window of 7.5+ beats, at least 2 notes in every short window of 1.2+ beats, no mono overlaps.
+- **Drum kit solos are real solos:** kick/snare syncopated riffs, tom cascades, snare/tom rolls, fast flurries, open-hat/ride accents, big crash + kick stop-time breaks and pickups. Straight, latin and funk drum solos have no steady backbeat timekeeping. Swing/bebop/ballad/waltz use short ride-cymbal comping phrases mixed with the same solo vocabulary. Brushes use sweep/tap phrases, toms, kick and crashes. Drums still keep the song's tempo, with triplet grids at fast speeds and 16ths/sextuplets when the tempo allows.
+- **Safe rates:** stays under the game's improv limits (game cap is 24 events/second). Drum kit bursts are capped at 11.8 notes/second (about 23.6 events/second with press and release) and all other instruments at 9 notes/second; drum solos average about 5.5 notes/second. At least 8 notes in every window of 7.5+ beats, at least 2 notes in every short window of 1.2+ beats, no mono overlaps.
 
 ## UI (same TEMPO shell as Match His Tempo)
 
@@ -30,8 +31,8 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/ThePenguinMafia/JazzB
 | Path | What it is |
 | --- | --- |
 | `JazzBandSimulator.luau` | The script (load this). |
-| `ImprovData_1.luau` ... `ImprovData_4.luau` | Generated solo data (about 1.3 MB, 4 parts). The script fetches these from this repo at startup and caches them for the session. |
-| `tools/gen_solos.py` | Generator: tempo map, feel styles, phrase-based solos with varying speed (slow holds, relaxed lines, fast runs, pickups, breaks), melodic/bass/keys/kit patterns, window patch pass, rate cap, encoder, data writer, roundtrip check. |
+| `ImprovData_1.luau` ... `ImprovData_4.luau` | Generated solo data (about 1.1 MB, 4 parts). The script fetches these from this repo at startup and caches them for the session. |
+| `tools/gen_solos.py` | Generator: tempo map, feel styles, phrase-based solos with varying speed (slow holds, relaxed lines, fast runs, pickups, breaks), drum kit solo phrases (riffs, tom runs, rolls, breaks), melodic/bass/keys/perc patterns, window patch pass, rate cap, encoder, data writer, roundtrip check. |
 | `tools/judge_solos.py` | Judge: checks every window (note count, density, event rate, gaps, chord-tone adherence, mono overlaps). |
 | `tests/logic_test.luau`, `tests/data_test.luau` | Offline Luau CLI checks for the timing logic and the data files. |
 | `.github/workflows/build-improv-data.yml` | GitHub Action: runs the generator on the repo dump and commits `ImprovData_1..4.luau`. |
@@ -52,7 +53,8 @@ The GitHub Action reruns `python3 tools/gen_solos.py` and `python3 tools/judge_s
 
 ## Test status
 
-- Generator + judge run (phrase-based solos): 159 songs, 2538 solos, 215,884 notes, 5560 windows checked, 0 missing solos, 0 notes outside a slot, 0 mono overlaps, 0 problems flagged. Chord tones: bass 92.9% on-beat / 79.4% off-beat, mono 81.6% / 74.3%, poly 88.2% / 80.5%.
-- Speed variety (note counts per 3-beat block): variation coefficient 0.56 (was 0.29); 61.6% of solos have both a fast burst and a slow/rest phase (was 8.1%); total note count is about the same (215,884 vs 218,443), so the solos are not more cluttered.
+- Generator + judge run (phrase-based solos + drum kit solos): 159 songs, 2538 solos, 214,116 notes, 5560 windows checked, 0 missing solos, 0 notes outside a slot, 0 mono overlaps, 0 problems flagged. Chord tones: bass 92.9% on-beat / 79.4% off-beat, mono 81.6% / 74.3%, poly 88.2% / 80.5%.
+- Speed variety (note counts per 3-beat block): variation coefficient 0.56 (was 0.29); 61.6% of solos have both a fast burst and a slow/rest phase (was 8.1%).
+- Drum kit solos (232 Drums + 3 Brushes solos, 38,722 notes): every solo uses kick, snare, both toms and crash; Drums average 5.5 notes/second, 1-second windows split about 15% slow (<=2 notes), 39% medium (3-5), 47% fast (>=6), bursts capped at 11.8 notes/second. Whiplash Drums (56 beats, 215 bpm): 114 notes (7.3 notes/s) with tom cascades, triplet flurries, open-hat accents, crash/kick breaks and sparse kick/snare bars (old data: 113 notes, almost all a steady hat/snare backbeat).
 - `JazzBandSimulator.luau` parses and runs cleanly in the Luau CLI; `tests/logic_test.luau` and `tests/data_test.luau` pass; generator output is deterministic.
-- **Not tested in Roblox yet:** the new solos' sound in game, live practice/live solo playback, server grading, audio timing. Test on the PC build with Potassium in game, first in Practice -> Improv only.
+- **Not tested in Roblox yet:** the new drum solos' sound in game, live practice/live solo playback, server grading, audio timing. Test on the PC build with Potassium in game, first in Practice -> Improv only.

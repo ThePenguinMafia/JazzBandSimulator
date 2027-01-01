@@ -304,7 +304,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local RAW_BASE = "https://raw.githubusercontent.com/ThePenguinMafia/JazzBandSimulator/main/"
 local IMPROV_PARTS = 4
-local DATA_TAG = "v6"
+local DATA_TAG = "v7"
 local IMPROV_KEYS = {
 	Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D, Enum.KeyCode.F,
 	Enum.KeyCode.J, Enum.KeyCode.K, Enum.KeyCode.L, Enum.KeyCode.Semicolon,

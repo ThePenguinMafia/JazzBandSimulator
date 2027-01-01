@@ -75,7 +75,7 @@ def main():
                 win_stats.append(rec)
                 if wlen >= 7.5 and n_notes < 8:
                     problems.append(("few_notes", rec))
-                if ev_rate > 20:
+                if ev_rate > 24:
                     problems.append(("ev_rate", rec))
                 if maxgap > 14:
                     problems.append(("gap", rec))
