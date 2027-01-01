@@ -117,6 +117,10 @@ function LOGIC.noteIdentity(note)
 		tostring(note.Solo), tostring(note.Expr))
 end
 
+function LOGIC.improvDue(noteTime, judged, lead)
+	return noteTime < judged + lead + 0.2
+end
+
 function LOGIC.inWindow(windows, t)
 	if type(windows) ~= "table" then return false end
 	for _, w in ipairs(windows) do
@@ -1581,7 +1585,7 @@ local function improvStep(dt, judged, inputMod)
 	local lead = math.clamp(State.frameEma * 0.9, 0.0045, 0.014)
 	for _, e in ipairs(Improv.entries) do
 		if e.beat > judgedBeat + 4 then break end
-		if not e.done and e.beat * secPerBeat < judged + lead - 0.2 then
+		if not e.done and LOGIC.improvDue(e.beat * secPerBeat, judged, lead) then
 			if e.deltaMs == nil then
 				e.deltaMs = improvDeltaMs()
 			end
