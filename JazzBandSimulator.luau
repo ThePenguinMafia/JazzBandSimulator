@@ -215,6 +215,30 @@ function LOGIC.runKey(sessionId, songId, chair, startTime)
 		string.format("%.3f", startTime or 0) }, "|")
 end
 
+function LOGIC.findWindowSlot(slots, startBeat, endBeat)
+	if type(slots) ~= "table" or type(startBeat) ~= "number" or type(endBeat) ~= "number" then
+		return nil
+	end
+	local bestIndex, bestStart, bestScore = nil, nil, 0
+	for i, s in ipairs(slots) do
+		if type(s) == "table" and type(s.StartBeat) == "number" and type(s.EndBeat) == "number" then
+			local lo = math.max(startBeat, s.StartBeat)
+			local hi = math.min(endBeat, s.EndBeat)
+			local overlap = hi - lo
+			if overlap > 1e-6 then
+				local covers = s.StartBeat <= startBeat + 1e-3 and s.EndBeat >= endBeat - 1e-3
+				local score = overlap + (covers and 1000000 or 0)
+				if score > bestScore then
+					bestScore = score
+					bestIndex = s.Index or i
+					bestStart = s.StartBeat
+				end
+			end
+		end
+	end
+	return bestIndex, bestStart
+end
+
 function LOGIC.chartLength(songDuration, startTime, endTime, sheetEndT)
 	local length = nil
 	local function consider(value)
@@ -1418,7 +1442,7 @@ local function improvDeltaMs()
 	return math.clamp(State.drift + gauss() * (jitter / 3) + offset, -30, 35)
 end
 
-local function improvRebuild(key, songId, instId, wins)
+local function improvRebuild(key, songId, instId, wins, plan)
 	local sameKey = Improv.key == key
 	if not sameKey then
 		improvPanic()
@@ -1445,13 +1469,21 @@ local function improvRebuild(key, songId, instId, wins)
 		if type(w) == "table" and w.Slot ~= nil and type(w.StartBeat) == "number" and type(w.EndBeat) == "number" then
 			local slotKey = tostring(w.Slot)
 			local enc = instMap[slotKey]
+			local slotStart = w.SlotStart or 0
+			if type(enc) ~= "string" or #enc == 0 then
+				local slotIndex, slotBeat = LOGIC.findWindowSlot(plan and plan.Slots, w.StartBeat, w.EndBeat)
+				if slotIndex ~= nil then
+					slotKey = tostring(slotIndex)
+					enc = instMap[slotKey]
+					if type(slotBeat) == "number" then slotStart = slotBeat end
+				end
+			end
 			if type(enc) == "string" and #enc > 0 then
 				local notes = Improv.slotCache[slotKey]
 				if not notes then
 					notes = decodeSolo(enc)
 					Improv.slotCache[slotKey] = notes
 				end
-				local slotStart = w.SlotStart or 0
 				local rel0 = w.StartBeat - slotStart
 				local rel1 = w.EndBeat - slotStart
 				local added = 0
@@ -1534,7 +1566,7 @@ local function improvStep(dt, judged, inputMod)
 	if not songId or not instId then return end
 	local key = tostring(songId) .. "|" .. tostring(run.Chair) .. "|" .. tostring(instId)
 	if Improv.key ~= key or State.windows ~= Improv.winsRef then
-		improvRebuild(key, songId, instId, wins)
+		improvRebuild(key, songId, instId, wins, run.Plan)
 	end
 	if #Improv.entries == 0 then return end
 	local judgedBeat = judged / secPerBeat

@@ -29,6 +29,20 @@ local ok, err = pcall(function()
 	assert(type(drift) == "number")
 	local enc = tonumber("10", 36) * 36 + tonumber("1", 36) + 1
 	assert(enc == 1298)
+	local slots = {
+		{ Index = 1, StartBeat = 276, EndBeat = 312 },
+		{ Index = 2, StartBeat = 324, EndBeat = 360 },
+	}
+	local si, sb = LOGIC.findWindowSlot(slots, 276, 312)
+	assert(si == 1 and sb == 276)
+	si, sb = LOGIC.findWindowSlot(slots, 280, 300)
+	assert(si == 1 and sb == 276)
+	si, sb = LOGIC.findWindowSlot(slots, 330, 350)
+	assert(si == 2 and sb == 324)
+	si, sb = LOGIC.findWindowSlot(slots, 100, 140)
+	assert(si == nil and sb == nil)
+	si, sb = LOGIC.findWindowSlot(nil, 0, 36)
+	assert(si == nil and sb == nil)
 	print("LOGIC tests OK")
 end)
 if not ok then
