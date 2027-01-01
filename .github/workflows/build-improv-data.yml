@@ -19,11 +19,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Fetch tuned scripts
-        run: |
-          mkdir -p tools
-          curl -fsSL "https://paste.rs/S0cNh" -o tools/gen_solos.py
-          curl -fsSL "https://paste.rs/6tRCf" -o tools/judge_solos.py
       - name: Generate solos
         run: python3 tools/gen_solos.py
       - name: Judge solos
@@ -32,7 +27,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add ImprovData_1.luau ImprovData_2.luau ImprovData_3.luau ImprovData_4.luau tools/gen_solos.py tools/judge_solos.py
+          git add ImprovData_1.luau ImprovData_2.luau ImprovData_3.luau ImprovData_4.luau
           if git diff --cached --quiet; then
             echo "No changes"
           else
